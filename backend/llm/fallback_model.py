@@ -55,6 +55,10 @@ logger = logging.getLogger(__name__)
 
 QUICK_RETRY_DELAY_SECONDS = 0.3
 CALL_TIMEOUT_SECONDS = 30.0
+# Spec 6.1.1 time-to-first-token limits (seconds between stream events until
+# the first text delta).
+PRIMARY_TTFT_SECONDS = 8.0
+FALLBACK_TTFT_SECONDS = 10.0
 # Errors that mean "this provider failed this call" (anything else is a bug
 # in our request or code and propagates).
 PROVIDER_ERRORS = (openai.APIStatusError, openai.APITimeoutError, openai.APIConnectionError, httpx.TimeoutException)
@@ -64,6 +68,15 @@ _SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 class AllProvidersUnavailable(RuntimeError):
     """No provider in the chain could answer this call."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ProviderSwitchEvent:
+    """Marker yielded into the model stream when a provider failed after
+    text was streamed; the next provider restarts the step. The Agents SDK
+    passes unknown events through as RawResponsesStreamEvent."""
+
+    type: str = "llm.provider_switch"
 
 
 ModelFactory = Callable[[ProviderConfig], Model]
@@ -221,39 +234,62 @@ class FallbackChatModel(Model):
         conversation_id: str | None,
         prompt: "ResponsePromptParam | None",
     ) -> AsyncIterator["TResponseStreamEvent"]:
-        """Streams from the first usable provider; a failure before the first
-        event switches silently to the next one. (Mid-stream switching with
-        `provider_switch` retraction: chunk 19.12.)"""
+        """Streams from the first usable provider (spec 6.1.1).
+
+        A failure (or time-to-first-token timeout) before any text delta was
+        sent switches silently to the next provider. A failure after text was
+        streamed yields a ProviderSwitchEvent (the runner sends
+        `response_retracted{reason:"provider_switch"}`) and the same step is
+        re-run on the next provider, streaming fresh deltas.
+        """
         previous: ProviderConfig | None = None
-        for provider in self.providers:
+        for position, provider in enumerate(self.providers):
             if not await self._usable(provider):
                 continue
             if previous is not None:
-                logger.warning("llm_failover: %s -> %s (before first token)", previous.name, provider.name)
-            model = self._model_for(provider)
-            started = False
+                logger.warning("llm_failover: %s -> %s (stream)", previous.name, provider.name)
+            ttft = PRIMARY_TTFT_SECONDS if position == 0 else FALLBACK_TTFT_SECONDS
+            stream = self._model_for(provider).stream_response(
+                system_instructions,
+                input,
+                shape_model_settings(model_settings, provider),
+                shape_tools(tools, provider),
+                output_schema,
+                handoffs,
+                tracing,
+                previous_response_id=None,
+                conversation_id=None,
+                prompt=prompt,
+            )
+            iterator = stream.__aiter__()
+            sent_text = False
             try:
-                async for event in model.stream_response(
-                    system_instructions,
-                    input,
-                    shape_model_settings(model_settings, provider),
-                    shape_tools(tools, provider),
-                    output_schema,
-                    handoffs,
-                    tracing,
-                    previous_response_id=None,
-                    conversation_id=None,
-                    prompt=prompt,
-                ):
-                    started = True
+                while True:
+                    try:
+                        if sent_text:
+                            event = await iterator.__anext__()
+                        else:
+                            event = await asyncio.wait_for(iterator.__anext__(), timeout=ttft)
+                    except StopAsyncIteration:
+                        break
+                    if getattr(event, "type", None) == "response.output_text.delta":
+                        sent_text = True
                     yield event
-            except PROVIDER_ERRORS as exc:
-                await provider_health.record_failure(provider, exc)
-                if started:
-                    raise
+            except (*PROVIDER_ERRORS, TimeoutError) as exc:
+                outcome = await provider_health.record_failure(provider, exc)
+                logger.warning(
+                    "llm_provider_stream_failed: %s kind=%s mid_stream=%s", provider.name, outcome.kind.value, sent_text
+                )
+                if sent_text:
+                    yield ProviderSwitchEvent()
                 previous = provider
                 continue
+            finally:
+                aclose = getattr(iterator, "aclose", None)
+                if aclose is not None:
+                    await aclose()
             await provider_health.record_success(provider)
+            logger.info("llm_response: provider=%s model=%s (stream)", provider.name, provider.model)
             return
         logger.error("llm_all_providers_unavailable")
         raise AllProvidersUnavailable("no LLM provider could answer")

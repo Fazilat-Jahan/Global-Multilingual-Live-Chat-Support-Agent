@@ -111,6 +111,18 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
       // replacement text. streamingMessageIdRef stays set so the subsequent
       // response_completed finalises the same message.
       case "response_retracted": {
+        // Spec 6.1.1 / 20.3: the AI provider failed mid-answer and the next
+        // provider restarts it. Drop the partial text and show the typing
+        // indicator; fresh deltas follow as a new message.
+        if (event.reason === "provider_switch") {
+          const partialId = streamingMessageIdRef.current;
+          streamingMessageIdRef.current = null;
+          if (partialId) {
+            setMessages((prev) => prev.filter((message) => message.id !== partialId));
+          }
+          setStatusLine("Typing…");
+          break;
+        }
         const replacement = event.replacement as string;
         setStatusLine(null);
         setMessages((prev) => {

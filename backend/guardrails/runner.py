@@ -31,7 +31,7 @@ from agents import (
 
 from backend.guardrails.context import SupportContext
 from backend.guardrails.security import SAFE_BLOCKED_MESSAGE, SAFE_ERROR_MESSAGE
-from backend.llm.fallback_model import AllProvidersUnavailable
+from backend.llm.fallback_model import AllProvidersUnavailable, ProviderSwitchEvent
 from backend.model_provider import DEFAULT_RUN_CONFIG, DEGRADED_MESSAGE
 from backend.observability import metrics
 
@@ -240,7 +240,12 @@ async def stream_turn(
 
             elif isinstance(event, RawResponsesStreamEvent):
                 data = event.data
-                if getattr(data, "type", None) == "response.output_text.delta":
+                if isinstance(data, ProviderSwitchEvent):
+                    # Spec 6.1.1: the provider failed mid-answer; the client
+                    # clears the partial text and the next provider streams
+                    # a fresh answer.
+                    yield StreamEvent("response_retracted", {"reason": "provider_switch", "replacement": ""})
+                elif getattr(data, "type", None) == "response.output_text.delta":
                     yield StreamEvent("response_delta", {"delta": data.delta, "agent": current_agent_name})
 
         logger.info(
