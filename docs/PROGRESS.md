@@ -10,23 +10,24 @@
 - **Branch:** phase/19-cleanup-fallback
 
 ## Needs from user (external blockers)
+- **GitHub push access from this machine** — `git push` fails (`could not read Username for 'https://github.com'`) and the `gh` CLI is not installed, so phase branches can't be pushed, PRs can't be opened, and Actions runs can't be watched. Fix: install `gh` and run `! gh auth login` (then `gh auth setup-git`), or configure a git credential. Then push `phase/19-cleanup-fallback`, open the PR. Unblocks: CI-run verification of 19.0 and every phase PR.
 - **GitHub Actions secret `GEMINI_API_KEY`** — Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI. Unblocks: live part of 19.0 and every live-LLM gate.
 
 ## Baseline (filled in 19.1)
 | Suite | Result | Command |
 |---|---|---|
-| unit + guardrails | — | |
-| integration | — | |
-| rag | — | |
-| agents (live) | — | |
-| frontend lint/tsc/build | — | |
+| unit + guardrails | 215 passed, coverage 93.6% (2026-11-27, incl. 8 new 19.0 tests) | `pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" --cov --cov-fail-under=80` (no .env, local docker services, `GEMINI_API_KEY=""`) |
+| integration | 30 passed, 1 deselected (live_llm) | `pytest backend/tests/integration/ -m "not live_llm"` |
+| rag | 11 passed (after `python -m backend.rag.ingestion --mode full`: 14 chunks) | `pytest backend/tests/rag/` (local docker + dev Gemini key) |
+| agents (live) | ⚠ external: 1 passed, 7 skipped, 7 failed — Gemini free tier `429 RESOURCE_EXHAUSTED` (20 requests/day) | `pytest backend/tests/agents/` |
+| frontend lint/tsc/build | clean / clean / build OK | `npm run lint && npx tsc --noEmit && npm run build` |
 
 ## Chunks
 
 | Chunk | Status | Commit | Verified by | Notes |
 |---|---|---|---|---|
-| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | in-progress | | local CI-equivalent (no .env, GEMINI_API_KEY=""): `ruff check`+`format --check`, `pyright backend/` 0 errors, `pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" --cov --cov-fail-under=80` 215 passed 93.6%, `pytest backend/tests/integration/ -m "not live_llm"` 30 passed, `npx tsc --noEmit` clean | awaiting GitHub Actions run on PR |
-| 19.1 Baseline & housekeeping | todo | | | |
+| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | blocked-external (code done) | 83a660e | local CI-equivalent (no .env, GEMINI_API_KEY=""): `ruff check`+`format --check`, `pyright backend/` 0 errors, `pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" --cov --cov-fail-under=80` 215 passed 93.6%, `pytest backend/tests/integration/ -m "not live_llm"` 30 passed, `npx tsc --noEmit` clean | code + local verification done; GitHub Actions run/PR blocked: no push credentials (see Needs from user). live-llm.yml skip path unverified on GitHub |
+| 19.1 Baseline & housekeeping | done | (this commit) | `git tag -n v1-with-orders` → 3cacce2; `wc -l docs/BUILD_HISTORY.md docs/archive/spec-v1.md`; baseline table above | v1 CLAUDE.md from 25b2636 → BUILD_HISTORY.md; spec v1.0 from e5827e6 → docs/archive/spec-v1.md; DECISIONS.md created in 19.0 |
 | 19.2 Remove Action Agent + order tools | todo | | | |
 | 19.3 Remove verification system | todo | | | |
 | 19.4 Persistence ordering fix | todo | | | |
