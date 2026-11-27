@@ -250,60 +250,10 @@ DEFAULT_MODEL_SETTINGS = ModelSettings(
 DEFAULT_RUN_CONFIG = RunConfig(model_settings=DEFAULT_MODEL_SETTINGS)
 
 
-# ---------------------------------------------------------------------------
-# Circuit breaker (spec 6.1.1)
-# ---------------------------------------------------------------------------
-#
-# Sits above the per-call retry policy above: that policy handles a single
-# turn's transient failures (a 503 mid-turn gets retried within the same
-# turn), but says nothing about a *sustained* Gemini outage — every turn
-# during it would still attempt the full retry sequence, each one taking as
-# long as the retries do to fail, and hammering an already-struggling
-# endpoint. The circuit breaker tracks failures across turns/process-wide and
-# fails fast without calling the LLM at all once genuinely open, exactly the
-# gap spec 6.1.1 describes.
-CIRCUIT_FAILURE_THRESHOLD = 5
-CIRCUIT_FAILURE_WINDOW_SECONDS = 60
-CIRCUIT_OPEN_DURATION_SECONDS = 30
-
+# Spec 6.1.1: shown (in the customer's language) only when every provider in
+# the chain is unavailable. Per-provider health replaced v1's global circuit
+# breaker (backend/llm/provider_health.py).
 DEGRADED_MESSAGE = (
     "I'm experiencing temporary difficulties. Please try again in a few moments, "
     "or I can connect you with a support agent."
 )
-
-_failure_timestamps: list[float] = []
-_circuit_opened_at: float | None = None
-
-
-def record_llm_success() -> None:
-    """Call after any turn that completed without an unhandled provider
-    failure — clears the failure count, closing the circuit if it was
-    half-open."""
-    global _circuit_opened_at
-    _failure_timestamps.clear()
-    _circuit_opened_at = None
-
-
-def record_llm_failure() -> None:
-    """Call after a turn's LLM call failed even after the retry policy above
-    exhausted its attempts. Opens the circuit once CIRCUIT_FAILURE_THRESHOLD
-    failures land within CIRCUIT_FAILURE_WINDOW_SECONDS of each other."""
-    global _circuit_opened_at
-    now = time.monotonic()
-    _failure_timestamps.append(now)
-    while _failure_timestamps and now - _failure_timestamps[0] > CIRCUIT_FAILURE_WINDOW_SECONDS:
-        _failure_timestamps.pop(0)
-    if len(_failure_timestamps) >= CIRCUIT_FAILURE_THRESHOLD:
-        _circuit_opened_at = now
-        logger.warning(
-            "Circuit breaker OPEN: %d LLM failures within %ds", len(_failure_timestamps), CIRCUIT_FAILURE_WINDOW_SECONDS
-        )
-
-
-def is_circuit_open() -> bool:
-    """False during the "half-open" probe window (spec 6.1.1: one call is
-    let through 30s after opening to test recovery) — the very next
-    record_llm_success()/record_llm_failure() then closes or re-opens it."""
-    if _circuit_opened_at is None:
-        return False
-    return time.monotonic() - _circuit_opened_at < CIRCUIT_OPEN_DURATION_SECONDS
