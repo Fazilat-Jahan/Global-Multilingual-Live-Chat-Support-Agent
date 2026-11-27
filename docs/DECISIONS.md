@@ -22,3 +22,13 @@
 - **Context:** spec 12.1 requires the user row committed before `message_received`, and the assistant row before `response_completed` / terminal `error`. v1 persisted both after the stream ended.
 - **Decision:** the WS receive loop calls `persist_user_message()` before acknowledging (persist failure → safe `error`, no ack, not enqueued); the queued item carries `persisted_id`. `stream_message()` holds back `response_completed` and `escalation` until `record_assistant_reply()` commits, then yields them with `message_id`. Turn history excludes the current user row and any later (still queued) user rows. Unhandled turn errors call best-effort `persist_error_reply()` before the `error` event (which carries `message_id` when the write succeeded).
 - **Consequences:** a queued message's user row is stored at receipt, so stored order is arrival order (A, B, replyA, replyB). Response deltas still stream live; only terminal events wait for the commit.
+
+## D-005 Railway `preDeployCommand`, not `releaseCommand` [19.5]
+- **Context:** spec 6.2 says "Railway `releaseCommand` only". Railway's config-as-code has no `releaseCommand` key (docs list `preDeployCommand`), so the old `railway.toml` line was ignored, and `startCommand` overrides the Dockerfile `CMD` — production migrations effectively never ran from config.
+- **Decision:** `railway.toml` runs `cd backend && alembic upgrade head` as `preDeployCommand` — the single production migration. Removed it from the Dockerfile `CMD` and the Procfile `release:` line. Local `docker compose` migrates via its own `command:` (dev only). Alembic uses `DATABASE_URL_DIRECT`, else `DATABASE_URL`.
+- **Consequences:** spec intent (exactly one run per deploy) is met with Railway's real key. A unit test asserts exactly one non-comment `alembic upgrade` across Dockerfile/Procfile/railway.toml.
+
+## D-006 Config names: ENVIRONMENT, MODEL_NAME, EMBEDDING_MODEL_NAME [19.5]
+- **Context:** spec 22.1 makes `ENVIRONMENT` canonical (APP_ENV deprecated alias with a warning) and documents `MODEL_NAME` / `EMBEDDING_MODEL_NAME`; the code read `APP_ENV` / `GEMINI_MODEL_NAME` / `GEMINI_EMBEDDING_MODEL`.
+- **Decision:** `Settings.environment` (+ `is_production`); `APP_ENV` is honoured only when `ENVIRONMENT` is unset and logs `config_deprecated_env_var`. `MODEL_NAME` and `EMBEDDING_MODEL_NAME` are read via pydantic `AliasChoices`, the old `GEMINI_*` names stay accepted. `populate_by_name=True` keeps field-name construction working in tests.
+- **Consequences:** existing deployments keep working unchanged. `MODEL_NAME` becomes an alias for `LLM_1_MODEL` in 19.9.

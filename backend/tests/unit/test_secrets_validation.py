@@ -11,7 +11,7 @@ from backend.config import SecretsValidationError, Settings, validate_required_s
 
 def _settings(**overrides) -> Settings:
     base = {
-        "app_env": "production",
+        "environment": "production",
         "gemini_api_key": "real-key",
         "session_secret": "x" * 32,
     }
@@ -39,5 +39,5 @@ def test_raises_in_production_when_session_secret_too_short():
 
 
 def test_is_a_noop_outside_production_even_with_everything_missing():
-    settings = _settings(app_env="development", gemini_api_key="", session_secret="")
+    settings = _settings(environment="development", gemini_api_key="", session_secret="")
     validate_required_secrets(settings)  # must not raise

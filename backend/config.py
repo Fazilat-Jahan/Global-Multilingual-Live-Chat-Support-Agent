@@ -1,6 +1,10 @@
+import logging
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -9,21 +13,31 @@ class Settings(BaseSettings):
     Never hardcode secrets here — every field is populated from the environment.
     """
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True)
 
-    # LLM provider
+    # LLM provider. Spec 6.1 / 22.1: MODEL_NAME is the documented name and is
+    # really read from the environment (GEMINI_MODEL_NAME kept as an alias).
     gemini_api_key: str = ""
-    gemini_model_name: str = "gemini-flash-latest"
-    gemini_embedding_model: str = "gemini-embedding-001"
+    gemini_model_name: str = Field(
+        default="gemini-flash-latest", validation_alias=AliasChoices("MODEL_NAME", "GEMINI_MODEL_NAME")
+    )
+    gemini_embedding_model: str = Field(
+        default="gemini-embedding-001",
+        validation_alias=AliasChoices("EMBEDDING_MODEL_NAME", "GEMINI_EMBEDDING_MODEL"),
+    )
 
-    # App
-    app_env: str = "development"
+    # App. Spec 22.1: ENVIRONMENT is canonical (development / staging /
+    # production); APP_ENV is a deprecated alias for one release.
+    environment: str = "development"
+    app_env: str | None = Field(default=None, description="Deprecated alias for ENVIRONMENT")
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     log_level: str = "INFO"
 
-    # PostgreSQL
+    # PostgreSQL. The app uses the (Neon pooled) DATABASE_URL; Alembic uses
+    # the direct, non-pooler DATABASE_URL_DIRECT when set (spec 6.2).
     database_url: str = "postgresql+asyncpg://support_user:support_pass@localhost:5432/support_agent"
+    database_url_direct: str = ""
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
@@ -80,6 +94,25 @@ class Settings(BaseSettings):
     # must set this to the client website domain(s) plus the widget host.
     allowed_origins: str = "http://localhost:3000"
 
+    @model_validator(mode="after")
+    def _resolve_deprecated_aliases(self) -> "Settings":
+        if "environment" not in self.model_fields_set and self.app_env:
+            self.environment = self.app_env
+            logger.warning(
+                "config_deprecated_env_var: APP_ENV is deprecated and will be removed; set ENVIRONMENT=%s instead",
+                self.app_env,
+            )
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+    @property
+    def migration_database_url(self) -> str:
+        """URL Alembic connects with: DATABASE_URL_DIRECT, else DATABASE_URL."""
+        return self.database_url_direct or self.database_url
+
     @property
     def allowed_origin_list(self) -> list[str]:
         """ALLOWED_ORIGINS parsed into a clean list (spec 12.3)."""
@@ -110,7 +143,7 @@ def validate_required_secrets(settings: Settings) -> None:
     to start if required secrets are missing or malformed." Called from
     backend/main.py at import time, production only.
 
-    Scoped to `app_env == "production"` rather than every environment:
+    Scoped to `ENVIRONMENT == "production"` rather than every environment:
     every other secret in this file (GEMINI_API_KEY, SESSION_SECRET, ...)
     deliberately defaults to "" for a frictionless local-dev/test experience
     — SESSION_SECRET="" in particular is a tested Phase 6 design decision
@@ -119,7 +152,7 @@ def validate_required_secrets(settings: Settings) -> None:
     test suite outright, not just make them stricter. Production is where
     spec 20.2's guarantee actually needs to hold.
     """
-    if settings.app_env != "production":
+    if not settings.is_production:
         return
 
     errors: list[str] = []

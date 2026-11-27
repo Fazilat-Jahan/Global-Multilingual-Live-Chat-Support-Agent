@@ -23,7 +23,7 @@ def _env_without_llm_keys() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "OPENAI_ADMIN_KEY"}}
     # An explicit empty env var overrides any value in a local .env file.
     env["GEMINI_API_KEY"] = ""
-    env["APP_ENV"] = "development"
+    env["ENVIRONMENT"] = "development"
     return env
 
 

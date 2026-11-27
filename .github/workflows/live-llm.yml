@@ -54,8 +54,8 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       QDRANT_URL: http://localhost:6333
       QDRANT_API_KEY: ""
-      GEMINI_MODEL_NAME: gemini-flash-latest
-      GEMINI_EMBEDDING_MODEL: gemini-embedding-001
+      MODEL_NAME: gemini-flash-latest
+      EMBEDDING_MODEL_NAME: gemini-embedding-001
       TENANT_ID: default
       ADMIN_API_KEY: ci-test-key
 
