@@ -8,7 +8,8 @@ by the MessageQueue class semantics and the handler's straightforward
 queue-first routing.
 """
 
-from unittest.mock import patch
+import uuid
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from starlette.testclient import TestClient
@@ -21,6 +22,18 @@ from backend.websocket.message_queue import (
     get_queue,
     remove_queue,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fake_user_message_persistence():
+    """Handler tests here mock the turn itself; persisting the user message
+    on receipt (spec 12.1) is faked so they need no Postgres."""
+    with patch(
+        "backend.websocket.handler.persist_user_message",
+        new=AsyncMock(side_effect=lambda *_a, **_k: str(uuid.uuid4())),
+    ):
+        yield
+
 
 # =========================================================================
 # MessageQueue class tests
@@ -133,7 +146,7 @@ class TestQueueManagement:
 # =========================================================================
 
 
-async def _mock_stream(session_id, content, customer_id=None):
+async def _mock_stream(session_id, content, customer_id=None, user_message_id=None):
     """Minimal stream_message replacement: yields one delta + completed."""
     from backend.agents.triage import triage_agent
     from backend.guardrails.runner import StreamEvent, TurnOutcome

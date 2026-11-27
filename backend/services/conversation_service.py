@@ -43,7 +43,16 @@ class ConversationSession:
     input_history: list[dict]
 
 
-async def load_or_create(session_id: str, customer_id: str | None = None) -> ConversationSession:
+async def load_or_create(
+    session_id: str, customer_id: str | None = None, current_user_message_id: str | None = None
+) -> ConversationSession:
+    """Load (or start) the session's conversation and the agent input history.
+
+    When current_user_message_id is given, that user message is already
+    persisted (spec 12.1) and is excluded from the history — the runner
+    appends it as the current turn — together with any user messages
+    persisted after it (still queued, not yet this turn's business).
+    """
     # Fast path: Redis holds session_id -> conversation_id, so a warm cache
     # skips straight to a primary-key lookup. Postgres (queried by the
     # indexed session_id) is always the fallback and the source of truth —
@@ -71,7 +80,7 @@ async def load_or_create(session_id: str, customer_id: str | None = None) -> Con
         messages = await repository.get_messages(db, conversation.id)
         logger.info("Postgres get_messages completed (session=%s, count=%d)", session_id, len(messages))
 
-    input_history = [{"role": m.role, "content": m.content} for m in messages if m.role in ("user", "assistant")]
+    input_history = _build_input_history(messages, current_user_message_id)
 
     last_assistant_message = next((m for m in reversed(messages) if m.role == "assistant" and m.agent), None)
     resume_agent = (
@@ -89,6 +98,41 @@ async def load_or_create(session_id: str, customer_id: str | None = None) -> Con
     return ConversationSession(conversation=conversation, resume_agent=resume_agent, input_history=input_history)
 
 
+def _build_input_history(messages: list, current_user_message_id: str | None) -> list[dict]:
+    current = next((m for m in messages if str(m.id) == current_user_message_id), None)
+    history: list[dict] = []
+    for m in messages:
+        if m.role not in ("user", "assistant"):
+            continue
+        if current is not None and m.role == "user" and (m is current or m.created_at > current.created_at):
+            continue
+        history.append({"role": m.role, "content": m.content})
+    return history
+
+
+async def _get_conversation_id(session_id: str, customer_id: str | None) -> uuid.UUID:
+    cached_conversation_id = await session_service.get_cached_conversation_id(session_id)
+    async with AsyncSessionLocal() as db:
+        conversation = None
+        if cached_conversation_id:
+            conversation = await repository.get_conversation_by_id(db, uuid.UUID(cached_conversation_id))
+        if conversation is None:
+            conversation = await repository.get_or_create_conversation(db, session_id, customer_id)
+    await session_service.cache_conversation_id(session_id, str(conversation.id))
+    return conversation.id
+
+
+async def persist_user_message(session_id: str, user_message: str, customer_id: str | None = None) -> str:
+    """Spec 12.1: commit the user's message before message_received is sent.
+    Returns the persisted Message id. Emails are masked (rule 13)."""
+    conversation_id = await _get_conversation_id(session_id, customer_id)
+    async with AsyncSessionLocal() as db:
+        logger.info("Postgres add_message (user) starting (conversation=%s)", conversation_id)
+        message = await repository.add_message(db, conversation_id, role="user", content=mask_emails(user_message))
+        logger.info("Postgres add_message (user) completed (conversation=%s)", conversation_id)
+    return str(message.id)
+
+
 async def _build_support_context(session_id: str, customer_id: str | None, conversation_id: str) -> SupportContext:
     """SupportContext for a new turn (never sent to the LLM)."""
     logger.info("Support context built for session %s", session_id)
@@ -99,94 +143,139 @@ async def _build_support_context(session_id: str, customer_id: str | None, conve
     )
 
 
-async def record_turn(conversation: Conversation, user_message: str, outcome: TurnOutcome) -> None:
-    logger.info("record_turn starting (conversation=%s)", conversation.id)
+async def record_assistant_reply(conversation: Conversation, user_message: str, outcome: TurnOutcome) -> str:
+    """Commit the assistant's reply (and conversation status) — spec 12.1:
+    this happens before response_completed / a terminal error is sent.
+    Returns the persisted assistant Message id."""
+    logger.info("record_assistant_reply starting (conversation=%s)", conversation.id)
     async with AsyncSessionLocal() as db:
-        # Spec 16 / CLAUDE.md §5 rule 13: customer emails never live in
-        # messages.content (only on the ticket) — mask email addresses out of
-        # both sides of the persisted turn.
-        logger.info("Postgres add_message (user) starting (conversation=%s)", conversation.id)
-        await repository.add_message(db, conversation.id, role="user", content=mask_emails(user_message))
-        logger.info("Postgres add_message (user) completed (conversation=%s)", conversation.id)
-
         logger.info("Postgres add_message (assistant) starting (conversation=%s)", conversation.id)
-        await repository.add_message(
+        message = await repository.add_message(
             db,
             conversation.id,
             role="assistant",
+            # Spec 16 / CLAUDE.md §5 rule 13: customer emails never live in
+            # messages.content (only on the ticket).
             content=mask_emails(outcome.output_text),
             agent=outcome.final_agent.name,
             metadata={"blocked": outcome.blocked, "block_reason": outcome.block_reason},
         )
         logger.info("Postgres add_message (assistant) completed (conversation=%s)", conversation.id)
+        message_id = str(message.id)
 
         if outcome.blocked:
-            logger.info("record_turn completed early (blocked, conversation=%s)", conversation.id)
-            return
+            logger.info("record_assistant_reply completed early (blocked, conversation=%s)", conversation.id)
+            return message_id
 
         detected_language = detect_language(user_message)
         if outcome.final_agent.name == escalation_agent.name:
-            logger.info("Postgres mark_escalated starting (conversation=%s)", conversation.id)
             await repository.mark_escalated(db, conversation.id)
-            logger.info("Postgres mark_escalated completed (conversation=%s)", conversation.id)
             if detected_language:
-                logger.info("Postgres update_conversation (language) starting (conversation=%s)", conversation.id)
                 await repository.update_conversation(db, conversation.id, detected_language=detected_language)
-                logger.info("Postgres update_conversation (language) completed (conversation=%s)", conversation.id)
         else:
-            logger.info("Postgres update_conversation starting (conversation=%s)", conversation.id)
             await repository.update_conversation(
                 db,
                 conversation.id,
                 status=ConversationStatus.WAITING_FOR_USER,
                 detected_language=detected_language,
             )
-            logger.info("Postgres update_conversation completed (conversation=%s)", conversation.id)
-    logger.info("record_turn completed (conversation=%s)", conversation.id)
+    logger.info("record_assistant_reply completed (conversation=%s)", conversation.id)
+    return message_id
+
+
+async def record_turn(conversation: Conversation, user_message: str, outcome: TurnOutcome) -> str:
+    """Persist both sides of a turn, user first. Returns the assistant
+    Message id. Used when the user message was not persisted on receipt."""
+    async with AsyncSessionLocal() as db:
+        await repository.add_message(db, conversation.id, role="user", content=mask_emails(user_message))
+    return await record_assistant_reply(conversation, user_message, outcome)
+
+
+async def persist_error_reply(session_id: str, text: str) -> str | None:
+    """Best effort: persist a terminal error reply before the error event is
+    sent (spec 12.1 error path). Returns the Message id, or None if even this
+    write failed (e.g. Postgres is the thing that is down)."""
+    try:
+        conversation_id = await _get_conversation_id(session_id, None)
+        async with AsyncSessionLocal() as db:
+            message = await repository.add_message(
+                db,
+                conversation_id,
+                role="assistant",
+                content=text,
+                metadata={"blocked": True, "block_reason": "internal_error"},
+            )
+        return str(message.id)
+    except Exception:
+        logger.exception("Could not persist error reply for session %s", session_id)
+        return None
 
 
 async def handle_message(
     session_id: str, user_message: str, customer_id: str | None = None
 ) -> tuple[TurnOutcome, Conversation]:
-    """Main entrypoint: resumes (or starts) the conversation for session_id,
-    runs one guardrail-wrapped agent turn, and persists both sides of it.
-    """
-    session = await load_or_create(session_id, customer_id)
+    """Non-streaming entrypoint: persists the user message, runs one
+    guardrail-wrapped agent turn, then persists the assistant reply."""
+    user_message_id = await persist_user_message(session_id, user_message, customer_id)
+    session = await load_or_create(session_id, customer_id, current_user_message_id=user_message_id)
     support_context = await _build_support_context(session_id, customer_id, str(session.conversation.id))
 
     outcome = await run_turn(session.resume_agent, user_message, support_context, history=session.input_history)
-    await record_turn(session.conversation, user_message, outcome)
+    await record_assistant_reply(session.conversation, user_message, outcome)
     return outcome, session.conversation
 
 
+# Events that announce the end of a turn: held back until the assistant
+# reply is committed, then sent carrying its message_id (spec 12, 12.1).
+_TERMINAL_EVENT_KINDS = ("response_completed", "escalation")
+
+
 async def stream_message(
-    session_id: str, user_message: str, customer_id: str | None = None
+    session_id: str,
+    user_message: str,
+    customer_id: str | None = None,
+    user_message_id: str | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """Streaming counterpart to handle_message() — what the WebSocket
-    handler uses. Yields protocol-shaped StreamEvents as the turn runs, then
-    persists both sides of the turn before the generator ends. The final
-    "outcome" event is a sentinel for the caller's own bookkeeping — the
-    WebSocket handler must not forward it to the client.
+    handler uses. Yields protocol-shaped StreamEvents as the turn runs.
+
+    Spec 12.1 ordering: the user message is persisted before the turn (by
+    the caller on receipt, passing user_message_id, or here if None); the
+    assistant reply is committed before response_completed / escalation are
+    yielded, and both carry the persisted assistant message_id. The final
+    "outcome" event is an internal sentinel the handler must not forward.
     """
-    session = await load_or_create(session_id, customer_id)
+    if user_message_id is None:
+        user_message_id = await persist_user_message(session_id, user_message, customer_id)
+    session = await load_or_create(session_id, customer_id, current_user_message_id=user_message_id)
     support_context = await _build_support_context(session_id, customer_id, str(session.conversation.id))
 
     logger.info("Handing off to agent runner for session %s (agent=%s)", session_id, session.resume_agent.name)
     outcome: TurnOutcome | None = None
+    held_back: list[StreamEvent] = []
     event_count = 0
     async for event in stream_turn(session.resume_agent, user_message, support_context, history=session.input_history):
         event_count += 1
         logger.info("Agent runner event #%d for session %s: kind=%s", event_count, session_id, event.kind)
         if event.kind == "outcome":
             outcome = event.payload["outcome"]
+            continue
+        if event.kind in _TERMINAL_EVENT_KINDS:
+            held_back.append(event)
+            continue
         yield event
     logger.info("Agent runner finished for session %s (%d events total)", session_id, event_count)
 
-    if outcome is not None:
-        logger.info(
-            "Persisting turn for session %s (final_agent=%s, blocked=%s)",
-            session_id,
-            outcome.final_agent.name,
-            outcome.blocked,
-        )
-        await record_turn(session.conversation, user_message, outcome)
+    if outcome is None:
+        return
+
+    logger.info(
+        "Persisting assistant reply for session %s (final_agent=%s, blocked=%s)",
+        session_id,
+        outcome.final_agent.name,
+        outcome.blocked,
+    )
+    message_id = await record_assistant_reply(session.conversation, user_message, outcome)
+    for event in held_back:
+        yield StreamEvent(event.kind, {**event.payload, "message_id": message_id})
+    yield StreamEvent("outcome", {"outcome": outcome})

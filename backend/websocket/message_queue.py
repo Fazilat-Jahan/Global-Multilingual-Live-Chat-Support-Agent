@@ -18,6 +18,9 @@ MAX_QUEUE_SIZE = 2
 class QueuedMessage:
     message_id: str
     content: str
+    # Id of the user Message row already committed for this message (spec
+    # 12.1: persisted before message_received is sent), or None.
+    persisted_id: str | None = None
 
 
 class MessageQueue:
@@ -34,12 +37,16 @@ class MessageQueue:
     def is_processing(self) -> bool:
         return self.processing
 
-    def enqueue(self, message_id: str, content: str) -> int | None:
+    @property
+    def has_capacity(self) -> bool:
+        return len(self._queue) < MAX_QUEUE_SIZE
+
+    def enqueue(self, message_id: str, content: str, persisted_id: str | None = None) -> int | None:
         """Add a message to the queue. Returns the 1-based queue position on
         success, or None if the queue is full."""
-        if len(self._queue) >= MAX_QUEUE_SIZE:
+        if not self.has_capacity:
             return None
-        self._queue.append(QueuedMessage(message_id=message_id, content=content))
+        self._queue.append(QueuedMessage(message_id=message_id, content=content, persisted_id=persisted_id))
         return len(self._queue)
 
     def dequeue(self) -> QueuedMessage | None:

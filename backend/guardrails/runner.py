@@ -325,7 +325,7 @@ async def stream_turn(
         # exhausted DEFAULT_RUN_CONFIG's retries, or any other unexpected
         # error. Caught here (rather than only in the WebSocket handler) so
         # the turn still ends with a terminal event + outcome — otherwise
-        # stream_message() never reaches record_turn() and the user's
+        # stream_message() never persists the assistant reply and the user's
         # message is silently dropped from conversation history.
         logger.exception("Unhandled error during agent turn for session %s", context.session_id)
         record_llm_failure()

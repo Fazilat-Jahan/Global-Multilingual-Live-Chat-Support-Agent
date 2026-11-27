@@ -42,7 +42,7 @@ from backend.guardrails.security import RATE_LIMIT_MESSAGE, SAFE_ERROR_MESSAGE
 from backend.observability import metrics
 from backend.observability.logging_config import bind_trace_context, clear_trace_context
 from backend.services import rate_limit_service
-from backend.services.conversation_service import stream_message
+from backend.services.conversation_service import persist_error_reply, persist_user_message, stream_message
 from backend.websocket.connection_manager import heartbeat_loop, manager
 from backend.websocket.events import (
     CANCEL_REQUEST,
@@ -73,7 +73,7 @@ async def _send_safely(session_id: str, payload: dict) -> None:
     this session_id (not necessarily the one that started the turn — a
     reconnect may have taken over delivery). If nothing is registered, or the
     send fails, the event is dropped but the turn keeps running: persistence
-    in record_turn() must not depend on live delivery succeeding.
+    in conversation_service must not depend on live delivery succeeding.
     """
     state = manager.get(session_id)
     if state is None:
@@ -91,7 +91,7 @@ async def _send_safely(session_id: str, payload: dict) -> None:
         logger.warning("Could not deliver event to session %s (connection likely closed)", session_id)
 
 
-async def _forward_turn(session_id: str, content: str, queue) -> str | None:
+async def _forward_turn(session_id: str, content: str, queue, user_message_id: str | None = None) -> str | None:
     """Stream one message turn, checking the cancel flag after every event.
     Returns the final agent's name for metrics (spec 15.1's
     message_latency_seconds `agent` label), or None if cancelled/errored
@@ -100,7 +100,7 @@ async def _forward_turn(session_id: str, content: str, queue) -> str | None:
     event_count = 0
     final_agent: str | None = None
     try:
-        async for event in stream_message(session_id, content):
+        async for event in stream_message(session_id, content, user_message_id=user_message_id):
             event_count += 1
             if queue.cancel_requested:
                 logger.info("Turn cancelled for session %s after %d events", session_id, event_count)
@@ -116,11 +116,14 @@ async def _forward_turn(session_id: str, content: str, queue) -> str | None:
         logger.exception(
             "Unhandled error while streaming turn for session %s (after %d events)", session_id, event_count
         )
-        await _send_safely(session_id, build_event(ERROR, message=SAFE_ERROR_MESSAGE))
+        # Spec 12.1 error path: persist, then send the terminal event.
+        error_message_id = await persist_error_reply(session_id, SAFE_ERROR_MESSAGE)
+        error_fields = {"message_id": error_message_id} if error_message_id else {}
+        await _send_safely(session_id, build_event(ERROR, message=SAFE_ERROR_MESSAGE, **error_fields))
     return final_agent
 
 
-async def _process_one_message(session_id: str, queue, content: str) -> None:
+async def _process_one_message(session_id: str, queue, content: str, user_message_id: str | None = None) -> None:
     """Runs the rate-limit check and the turn for one dequeued message. Kept
     in its own try/except so a failure here (e.g. a Redis outage/timeout on
     the rate-limit check) is logged and reported to the client instead of
@@ -156,7 +159,7 @@ async def _process_one_message(session_id: str, queue, content: str) -> None:
 
         queue.start_processing()
         turn_started_at = time.monotonic()
-        final_agent = await _forward_turn(session_id, content, queue)
+        final_agent = await _forward_turn(session_id, content, queue, user_message_id)
         metrics.message_latency_seconds.labels(agent=final_agent or "unknown").observe(
             time.monotonic() - turn_started_at
         )
@@ -198,7 +201,7 @@ async def _process_queue(session_id: str, queue) -> None:
             if msg is None:
                 continue
 
-            await _process_one_message(session_id, queue, msg.content)
+            await _process_one_message(session_id, queue, msg.content, msg.persisted_id)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -301,17 +304,28 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
                     await websocket.send_json(build_event(ERROR, message="Empty message."))
                     continue
 
-                # Spec 12.4: enqueue; if full, send QUEUE_FULL error.
+                # Spec 12.4: if the queue is full, send QUEUE_FULL error.
+                queue_full_event = build_event(
+                    ERROR,
+                    message="Please wait for the current response to complete.",
+                    code="QUEUE_FULL",
+                )
+                if not queue.has_capacity:
+                    await websocket.send_json(queue_full_event)
+                    continue
+
+                # Spec 12.1: commit the user message BEFORE message_received.
+                try:
+                    persisted_id = await persist_user_message(session_id, content)
+                except Exception:
+                    logger.exception("Could not persist user message for session %s", session_id)
+                    await websocket.send_json(build_event(ERROR, message=SAFE_ERROR_MESSAGE))
+                    continue
+
                 was_empty = queue.pending_count == 0
-                position = queue.enqueue(message_id, content)
+                position = queue.enqueue(message_id, content, persisted_id)
                 if position is None:
-                    await websocket.send_json(
-                        build_event(
-                            ERROR,
-                            message="Please wait for the current response to complete.",
-                            code="QUEUE_FULL",
-                        )
-                    )
+                    await websocket.send_json(queue_full_event)
                     continue
 
                 await websocket.send_json(build_event(MESSAGE_RECEIVED, message_id=message_id))
