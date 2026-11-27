@@ -99,10 +99,25 @@ def test_factories_build_gemini_clients_once_when_key_present(
     assert str(embed_client.base_url) == model_provider.GEMINI_OPENAI_BASE_URL
 
 
-def test_chat_model_builds_delegate_lazily(monkeypatch: pytest.MonkeyPatch, fresh_factories: None) -> None:
-    model = model_provider.LazyChatCompletionsModel("gemini-test")
-    assert model._delegate is None
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    delegate = model._get_delegate()
-    assert delegate is model._get_delegate()
-    assert delegate.model == "gemini-test"
+def test_chat_model_builds_provider_models_lazily() -> None:
+    from agents import Model
+
+    from backend.llm.fallback_model import FallbackChatModel
+    from backend.llm.provider_config import ProviderChain, ProviderConfig
+
+    calls: list[str] = []
+    chain = ProviderChain(
+        providers=(ProviderConfig(1, "p1", "https://x", "k", "gemini-test", "paid"),),
+    )
+
+    def loader() -> ProviderChain:
+        calls.append("chain")
+        return chain
+
+    def factory(provider: ProviderConfig) -> Model:
+        raise AssertionError("no provider model may be built before a request")
+
+    model = FallbackChatModel(chain_loader=loader, model_factory=factory)
+    assert calls == []
+    assert model.model_name == "gemini-test"
+    assert calls == ["chain"]

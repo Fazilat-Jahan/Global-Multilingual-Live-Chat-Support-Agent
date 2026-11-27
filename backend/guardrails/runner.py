@@ -31,7 +31,8 @@ from agents import (
 
 from backend.guardrails.context import SupportContext
 from backend.guardrails.security import SAFE_BLOCKED_MESSAGE, SAFE_ERROR_MESSAGE
-from backend.model_provider import DEFAULT_RUN_CONFIG
+from backend.llm.fallback_model import AllProvidersUnavailable
+from backend.model_provider import DEFAULT_RUN_CONFIG, DEGRADED_MESSAGE
 from backend.observability import metrics
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,11 @@ async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> 
                 return retried
 
         return TurnOutcome(agent, SAFE_ERROR_MESSAGE, True, reason, None)
+    except AllProvidersUnavailable:
+        # Spec 6.1.1: only when every provider is unavailable does the
+        # customer see the degraded message.
+        logger.error("All LLM providers unavailable for session %s", context.session_id)
+        return TurnOutcome(agent, DEGRADED_MESSAGE, True, "llm_unavailable", None)
     except Exception:
         logger.exception("Unhandled error during agent turn for session %s", context.session_id)
         return TurnOutcome(agent, SAFE_ERROR_MESSAGE, True, "internal_error", None)
@@ -290,6 +296,12 @@ async def stream_turn(
         yield StreamEvent("response_retracted", {"reason": reason, "replacement": replacement})
         yield StreamEvent("response_completed", {"agent": current_agent_name, "text": replacement})
         yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, replacement, True, reason, None)})
+        return
+    except AllProvidersUnavailable:
+        logger.error("All LLM providers unavailable for session %s", context.session_id)
+        yield StreamEvent("response_delta", {"delta": DEGRADED_MESSAGE, "agent": current_agent_name})
+        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": DEGRADED_MESSAGE})
+        yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, DEGRADED_MESSAGE, True, "llm_unavailable", None)})
         return
     except Exception:
         # A transient provider failure (e.g. Gemini 5xx/network drop) that

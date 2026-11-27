@@ -4,39 +4,22 @@ No network client is built at import time (CLAUDE.md G17): importing any
 backend module must work with GEMINI_API_KEY unset (CI has no secrets). The
 clients are created lazily, on first real use, by the cached factories
 get_llm_client() / get_embedding_client(); a missing key raises
-LLMConfigError only then. Agents get the one model object, `chat_model`,
-whose underlying OpenAIChatCompletionsModel is also built on first use.
+LLMConfigError only then. Agents get the one model object, `chat_model`, a
+FallbackChatModel whose per-provider models are also built on first use.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import AsyncIterator
 from functools import lru_cache
-from typing import TYPE_CHECKING
 
 import httpx
-from agents import (
-    AsyncOpenAI,
-    Model,
-    ModelRetrySettings,
-    ModelSettings,
-    ModelTracing,
-    OpenAIChatCompletionsModel,
-    RunConfig,
-    retry_policies,
-    set_tracing_disabled,
-)
+from agents import AsyncOpenAI, RunConfig, set_tracing_disabled
 
 from backend.config import get_settings
+from backend.llm.fallback_model import FallbackChatModel
 from backend.observability import metrics
-
-if TYPE_CHECKING:
-    from agents import AgentOutputSchemaBase, Handoff, ModelResponse, Tool, TResponseInputItem
-    from agents.items import TResponseStreamEvent
-    from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
-    from openai.types.responses.response_prompt_param import ResponsePromptParam
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -94,7 +77,7 @@ def build_traced_http_client(label: str, timeout_seconds: float) -> httpx.AsyncC
         # actual generation calls only, not the embeddings endpoint (spec's
         # metric list has no separate embeddings metric) — this client is
         # shared by both (get_llm_client vs. get_embedding_client below).
-        if label == "gemini-chat":
+        if label == "gemini-chat" or label.startswith("llm-"):
             metrics.llm_requests_total.labels(
                 model=MODEL_NAME, status="success" if response.status_code < 400 else "error"
             ).inc()
@@ -148,106 +131,15 @@ def get_embedding_client() -> AsyncOpenAI:
     )
 
 
-class LazyChatCompletionsModel(Model):
-    """An Agents SDK Model that builds its OpenAIChatCompletionsModel (and
-    therefore the LLM client) on the first request, not at import.
+# The ONLY model object agents use (CLAUDE.md §5 rule 3): the fallback chain
+# over LLM_1..5 providers (spec 6.1.1), each an OpenAIChatCompletionsModel
+# built on first use.
+chat_model = FallbackChatModel()
 
-    Gemini's compatibility layer only supports Chat Completions, not the
-    Responses API — OpenAIChatCompletionsModel is required underneath.
-    """
-
-    def __init__(self, model_name: str) -> None:
-        self.model_name = model_name
-        self._delegate: OpenAIChatCompletionsModel | None = None
-
-    def _get_delegate(self) -> OpenAIChatCompletionsModel:
-        if self._delegate is None:
-            self._delegate = OpenAIChatCompletionsModel(model=self.model_name, openai_client=get_llm_client())
-        return self._delegate
-
-    async def get_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[TResponseInputItem],
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        output_schema: AgentOutputSchemaBase | None,
-        handoffs: list[Handoff],
-        tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: ResponsePromptParam | None,
-    ) -> ModelResponse:
-        return await self._get_delegate().get_response(
-            system_instructions,
-            input,
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-
-    def stream_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[TResponseInputItem],
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        output_schema: AgentOutputSchemaBase | None,
-        handoffs: list[Handoff],
-        tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: ResponsePromptParam | None,
-    ) -> AsyncIterator[TResponseStreamEvent]:
-        return self._get_delegate().stream_response(
-            system_instructions,
-            input,
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-
-    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
-        if self._delegate is None:
-            return None
-        return self._delegate.get_retry_advice(request)
-
-
-# The ONLY model object agents use (CLAUDE.md §5 rule 3).
-chat_model = LazyChatCompletionsModel(MODEL_NAME)
-
-
-# Gemini's OpenAI-compatible endpoint intermittently returns transient 5xx
-# ("high demand") errors and connection drops. The Agents SDK's runner-managed
-# retry is opt-in (agents/run_internal/model_retry.py returns retry=False
-# whenever no policy is configured) — without this, a single transient
-# failure surfaces straight to the customer as a generic error. This is
-# applied via RunConfig at every Runner.run/run_streamed call site
-# (backend/guardrails/runner.py) rather than per-agent, so it's defined once
-# and covers every agent uniformly.
-_RETRY_POLICY = retry_policies.any(
-    retry_policies.provider_suggested(),
-    retry_policies.network_error(),
-    retry_policies.http_status([408, 429, 500, 502, 503, 504]),
-)
-
-DEFAULT_MODEL_SETTINGS = ModelSettings(
-    retry=ModelRetrySettings(max_retries=3, policy=_RETRY_POLICY),
-)
-
-DEFAULT_RUN_CONFIG = RunConfig(model_settings=DEFAULT_MODEL_SETTINGS)
+# No runner-level retry policy: FallbackChatModel owns retries (one quick
+# retry on timeout/5xx, then the next provider), and SDK-level retries would
+# multiply calls against an already-failing chain.
+DEFAULT_RUN_CONFIG = RunConfig()
 
 
 # Spec 6.1.1: shown (in the customer's language) only when every provider in

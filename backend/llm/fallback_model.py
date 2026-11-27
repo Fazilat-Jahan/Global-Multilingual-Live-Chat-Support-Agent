@@ -1,0 +1,259 @@
+"""FallbackChatModel: one Agents SDK `Model` over an ordered provider chain
+(spec 6.1, 6.1.1).
+
+Not routing: handoffs, tools and guardrails are untouched. Each model call
+goes to the first provider that is healthy (provider_health) and within its
+RPM/RPD budget. Failover is fast:
+
+- 429 (quota or rate limit), 401/403, 404 → recorded, next provider at once
+- timeout / 5xx / connection error → one quick retry (300 ms) on the same
+  provider, then recorded and the next provider
+- 400 → next provider for this call only (provider not marked unhealthy)
+
+Every underlying model is an `OpenAIChatCompletionsModel` (Chat Completions,
+never the Responses API), built lazily so importing never needs a key.
+ModelSettings fields a provider rejects are stripped per provider (FLAGS),
+and tool-call IDs are normalized to provider-neutral strings so a turn can
+continue on a different provider.
+
+When no provider can answer, AllProvidersUnavailable is raised; the runner
+turns it into the degraded message.
+"""
+
+import asyncio
+import dataclasses
+import logging
+import re
+import uuid
+from collections.abc import AsyncIterator, Callable
+from typing import TYPE_CHECKING
+
+import httpx
+import openai
+from agents import (
+    AsyncOpenAI,
+    FunctionTool,
+    Model,
+    ModelResponse,
+    ModelSettings,
+    ModelTracing,
+    OpenAIChatCompletionsModel,
+)
+from openai.types.responses import ResponseFunctionToolCall
+
+from backend.config import get_settings
+from backend.llm import provider_health
+from backend.llm.provider_config import ProviderChain, ProviderConfig, load_provider_chain
+from backend.llm.provider_health import FailureKind
+
+if TYPE_CHECKING:
+    from agents import AgentOutputSchemaBase, Handoff, Tool, TResponseInputItem
+    from agents.items import TResponseStreamEvent
+    from openai.types.responses.response_prompt_param import ResponsePromptParam
+
+logger = logging.getLogger(__name__)
+
+QUICK_RETRY_DELAY_SECONDS = 0.3
+CALL_TIMEOUT_SECONDS = 30.0
+# Errors that mean "this provider failed this call" (anything else is a bug
+# in our request or code and propagates).
+PROVIDER_ERRORS = (openai.APIStatusError, openai.APITimeoutError, openai.APIConnectionError, httpx.TimeoutException)
+
+_SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+class AllProvidersUnavailable(RuntimeError):
+    """No provider in the chain could answer this call."""
+
+
+ModelFactory = Callable[[ProviderConfig], Model]
+
+
+def _default_model_factory(provider: ProviderConfig) -> Model:
+    # Imported here to avoid a cycle (model_provider builds chat_model from this module).
+    from backend.model_provider import build_traced_http_client
+
+    client = AsyncOpenAI(
+        api_key=provider.api_key,
+        base_url=provider.base_url,
+        http_client=build_traced_http_client(f"llm-{provider.name}", CALL_TIMEOUT_SECONDS),
+    )
+    return OpenAIChatCompletionsModel(model=provider.model, openai_client=client)
+
+
+def shape_model_settings(settings: ModelSettings, provider: ProviderConfig) -> ModelSettings:
+    """Strip/override ModelSettings fields this provider rejects (FLAGS)."""
+    changes: dict[str, object] = {}
+    if not provider.supports_parallel_tool_calls:
+        changes["parallel_tool_calls"] = None
+    if not provider.supports_temperature:
+        changes["temperature"] = None
+    elif provider.temperature is not None:
+        changes["temperature"] = provider.temperature
+    if provider.max_output_tokens is not None:
+        changes["max_tokens"] = provider.max_output_tokens
+    return dataclasses.replace(settings, **changes) if changes else settings
+
+
+def shape_tools(tools: list["Tool"], provider: ProviderConfig) -> list["Tool"]:
+    if provider.supports_strict_schema:
+        return tools
+    return [
+        dataclasses.replace(tool, strict_json_schema=False) if isinstance(tool, FunctionTool) else tool
+        for tool in tools
+    ]
+
+
+def normalize_tool_call_ids(response: ModelResponse) -> ModelResponse:
+    """Replace empty/odd tool-call IDs with `call_<hex>` so any provider
+    accepts them when the turn continues elsewhere."""
+    for i, item in enumerate(response.output):
+        if isinstance(item, ResponseFunctionToolCall) and not _SAFE_CALL_ID.match(item.call_id or ""):
+            response.output[i] = item.model_copy(update={"call_id": f"call_{uuid.uuid4().hex[:24]}"})
+    return response
+
+
+class FallbackChatModel(Model):
+    def __init__(
+        self,
+        chain_loader: Callable[[], ProviderChain] | None = None,
+        model_factory: ModelFactory | None = None,
+    ) -> None:
+        self._chain_loader = chain_loader or (lambda: load_provider_chain(get_settings()))
+        self._model_factory = model_factory or _default_model_factory
+        self._chain: tuple[ProviderConfig, ...] | None = None
+        self._models: dict[int, Model] = {}
+
+    @property
+    def providers(self) -> tuple[ProviderConfig, ...]:
+        if self._chain is None:
+            self._chain = self._chain_loader().active
+        return self._chain
+
+    @property
+    def model_name(self) -> str:
+        """Primary model name (logs, structural tests)."""
+        return self.providers[0].model if self.providers else ""
+
+    def _model_for(self, provider: ProviderConfig) -> Model:
+        if provider.index not in self._models:
+            self._models[provider.index] = self._model_factory(provider)
+        return self._models[provider.index]
+
+    async def _usable(self, provider: ProviderConfig) -> bool:
+        if not provider.api_key:
+            return False
+        if not await provider_health.is_available(provider):
+            logger.info("llm_provider_skipped: %s unavailable (cooling/open)", provider.name)
+            return False
+        if not await provider_health.try_consume_budget(provider):
+            logger.info("llm_provider_skipped: %s over its RPM/RPD budget", provider.name)
+            return False
+        return True
+
+    async def get_response(
+        self,
+        system_instructions: str | None,
+        input: "str | list[TResponseInputItem]",
+        model_settings: ModelSettings,
+        tools: "list[Tool]",
+        output_schema: "AgentOutputSchemaBase | None",
+        handoffs: "list[Handoff]",
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: "ResponsePromptParam | None",
+    ) -> ModelResponse:
+        previous: ProviderConfig | None = None
+        for provider in self.providers:
+            if not await self._usable(provider):
+                continue
+            if previous is not None:
+                logger.warning("llm_failover: %s -> %s", previous.name, provider.name)
+            model = self._model_for(provider)
+            retried = False
+            while True:
+                try:
+                    response = await model.get_response(
+                        system_instructions,
+                        input,
+                        shape_model_settings(model_settings, provider),
+                        shape_tools(tools, provider),
+                        output_schema,
+                        handoffs,
+                        tracing,
+                        previous_response_id=None,
+                        conversation_id=None,
+                        prompt=prompt,
+                    )
+                except PROVIDER_ERRORS as exc:
+                    if provider_health.classify_error(exc) == FailureKind.TRANSIENT and not retried:
+                        retried = True
+                        await asyncio.sleep(QUICK_RETRY_DELAY_SECONDS)
+                        continue
+                    outcome = await provider_health.record_failure(provider, exc)
+                    logger.warning(
+                        "llm_provider_call_failed: %s kind=%s (%s)",
+                        provider.name,
+                        outcome.kind.value,
+                        type(exc).__name__,
+                    )
+                    previous = provider
+                    break
+                await provider_health.record_success(provider)
+                logger.info("llm_response: provider=%s model=%s", provider.name, provider.model)
+                return normalize_tool_call_ids(response)
+        logger.error("llm_all_providers_unavailable")
+        raise AllProvidersUnavailable("no LLM provider could answer")
+
+    async def stream_response(
+        self,
+        system_instructions: str | None,
+        input: "str | list[TResponseInputItem]",
+        model_settings: ModelSettings,
+        tools: "list[Tool]",
+        output_schema: "AgentOutputSchemaBase | None",
+        handoffs: "list[Handoff]",
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: "ResponsePromptParam | None",
+    ) -> AsyncIterator["TResponseStreamEvent"]:
+        """Streams from the first usable provider; a failure before the first
+        event switches silently to the next one. (Mid-stream switching with
+        `provider_switch` retraction: chunk 19.12.)"""
+        previous: ProviderConfig | None = None
+        for provider in self.providers:
+            if not await self._usable(provider):
+                continue
+            if previous is not None:
+                logger.warning("llm_failover: %s -> %s (before first token)", previous.name, provider.name)
+            model = self._model_for(provider)
+            started = False
+            try:
+                async for event in model.stream_response(
+                    system_instructions,
+                    input,
+                    shape_model_settings(model_settings, provider),
+                    shape_tools(tools, provider),
+                    output_schema,
+                    handoffs,
+                    tracing,
+                    previous_response_id=None,
+                    conversation_id=None,
+                    prompt=prompt,
+                ):
+                    started = True
+                    yield event
+            except PROVIDER_ERRORS as exc:
+                await provider_health.record_failure(provider, exc)
+                if started:
+                    raise
+                previous = provider
+                continue
+            await provider_health.record_success(provider)
+            return
+        logger.error("llm_all_providers_unavailable")
+        raise AllProvidersUnavailable("no LLM provider could answer")
