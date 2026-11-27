@@ -58,7 +58,6 @@ class Settings(BaseSettings):
     rate_limit_per_session_per_minute: int = 20
     rate_limit_per_session_per_hour: int = 200
     rate_limit_per_ip_per_minute: int = 60
-    rate_limit_per_authenticated_customer_per_minute: int = 30
     rate_limit_llm_calls_per_minute_global: int = 100
     rate_limit_ws_connections_per_ip: int = 5
     rate_limit_enabled: bool = True

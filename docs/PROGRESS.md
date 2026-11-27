@@ -32,7 +32,7 @@
 | 19.3 Remove verification system | done | (same commit as 19.2) | see 19.2 row | D-003; live routing eval `⚠ external` (free-tier quota) |
 | 19.4 Persistence ordering fix | done (⚠ external live test) | (this commit) | `test_persistence_ordering.py` (unit, 8) + `integration/test_persistence_ordering_db.py` (real Postgres fast-failing turn: both rows committed before `response_completed`, which carries the assistant `message_id`); CI-equivalent unit+guardrails 186 passed 92.4%, integration 33 passed; pyright 0 errors | `test_full_conversation_flow_persists_to_postgres` is live_llm: ⚠ external (Gemini free-tier 429). D-004 |
 | 19.5 Config fixes (ENVIRONMENT, MODEL_NAME, DATABASE_URL_DIRECT, single migration) | done | (this commit) | `test_config_aliases.py` (13: alias/override/warning/secrets/subprocess MODEL_NAME→agent model/direct URL/single migration); `DATABASE_URL=<bogus> DATABASE_URL_DIRECT=<local> alembic current` → `c823c17d759f (head)`; `grep 'alembic upgrade' Dockerfile Procfile railway.toml` → only railway.toml preDeployCommand; CI-equivalent unit+guardrails 199 passed 92.6%, integration 33 passed; pyright 0 | D-005 (Railway key is `preDeployCommand`), D-006 |
-| 19.6 Rate-limit in-memory fallback | todo | | | |
+| 19.6 Rate-limit in-memory fallback | done | (this commit) | `test_rate_limit_fallback.py` (7, Redis forced down via failing client + fake clock: over-limit rejected for key/session/ip/global/WS cap, WARNING logged); CI-equivalent unit+guardrails 205 passed 92.8%, integration 33 passed; pyright 0 | D-007; per-customer scope removed per spec 13 |
 | 19.7 tenant_id filters (SQL + Qdrant) | todo | | | |
 | 19.8 Ticket API gating, §9.1 limit tests, MAX_CONCURRENT_WS | todo | | | |
 | 19.9 LLM provider config | todo | | | |

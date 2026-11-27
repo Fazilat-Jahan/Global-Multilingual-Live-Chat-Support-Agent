@@ -32,3 +32,8 @@
 - **Context:** spec 22.1 makes `ENVIRONMENT` canonical (APP_ENV deprecated alias with a warning) and documents `MODEL_NAME` / `EMBEDDING_MODEL_NAME`; the code read `APP_ENV` / `GEMINI_MODEL_NAME` / `GEMINI_EMBEDDING_MODEL`.
 - **Decision:** `Settings.environment` (+ `is_production`); `APP_ENV` is honoured only when `ENVIRONMENT` is unset and logs `config_deprecated_env_var`. `MODEL_NAME` and `EMBEDDING_MODEL_NAME` are read via pydantic `AliasChoices`, the old `GEMINI_*` names stay accepted. `populate_by_name=True` keeps field-name construction working in tests.
 - **Consequences:** existing deployments keep working unchanged. `MODEL_NAME` becomes an alias for `LLM_1_MODEL` in 19.9.
+
+## D-007 Rate-limit Redis-down fallback; per-customer scope removed [19.6]
+- **Context:** spec 13 requires an in-memory per-process sliding window when Redis errors; v1 raised instead. Spec 13 also removes the per-authenticated-customer scope.
+- **Decision:** every Redis call in `rate_limit_service` catches `RedisError`/`OSError`/`asyncio.TimeoutError`, logs `rate_limit_redis_unavailable` at WARNING and uses a per-key deque of timestamps (injectable `_now` clock); WS connection caps get an in-memory counter that `release` drains first. `check_authenticated_customer`, `get_retry_after` and `RATE_LIMIT_PER_AUTHENTICATED_CUSTOMER_PER_MINUTE` are removed (`retry_after` now comes from the same check).
+- **Consequences:** limits are approximate while Redis is down (per process, N replicas ⇒ up to N× the limit). Fixed windows remain the Redis behaviour.
