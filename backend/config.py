@@ -1,6 +1,9 @@
 import logging
+import os
+from collections.abc import Mapping
 from functools import lru_cache
 
+from dotenv import dotenv_values
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -137,6 +140,30 @@ def get_settings() -> Settings:
     return Settings()
 
 
+# Prefix of the per-provider LLM chain variables (spec 6.1.1 / 22.1):
+# LLM_1_NAME … LLM_5_FLAGS, plus LLM_FORCE_PROVIDER. Their number varies per
+# client, so they are exposed raw here (this module is the only place that
+# reads the environment) and parsed by backend.llm.provider_config.
+LLM_ENV_PREFIX = "LLM_"
+# Legacy single-provider names accepted as aliases for provider #1.
+LLM_LEGACY_ALIASES = ("GEMINI_API_KEY", "MODEL_NAME", "GEMINI_MODEL_NAME")
+
+
+def _is_llm_var(key: str) -> bool:
+    return key.startswith(LLM_ENV_PREFIX) or key in LLM_LEGACY_ALIASES
+
+
+def read_llm_env(env_file: str | None = ".env", environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Raw LLM_* (and legacy alias) variables: the .env file first, then the
+    process environment, which wins — the same precedence as Settings."""
+    values: dict[str, str] = {}
+    if env_file and os.path.exists(env_file):
+        values.update({k: v for k, v in dotenv_values(env_file).items() if v is not None and _is_llm_var(k)})
+    source = os.environ if environ is None else environ
+    values.update({k: v for k, v in source.items() if _is_llm_var(k)})
+    return values
+
+
 class SecretsValidationError(RuntimeError):
     """Raised by validate_required_secrets() — see its docstring."""
 
@@ -158,9 +185,14 @@ def validate_required_secrets(settings: Settings) -> None:
     if not settings.is_production:
         return
 
+    # Imported here: provider_config imports this module.
+    from backend.llm.provider_config import ProviderConfigError, load_provider_chain
+
     errors: list[str] = []
-    if not settings.gemini_api_key:
-        errors.append("GEMINI_API_KEY is required in production")
+    try:
+        load_provider_chain(settings)
+    except ProviderConfigError as exc:
+        errors.append(str(exc))
     if not settings.session_secret:
         errors.append("SESSION_SECRET is required in production")
     elif len(settings.session_secret) < 32:
