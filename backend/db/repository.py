@@ -19,21 +19,30 @@ _AUTHENTICATED_INACTIVITY = timedelta(days=7)
 _MAX_LIFETIME = timedelta(days=30)
 
 
+# Spec 19.2 / CLAUDE.md §5 rule 10: every query filters by tenant_id, even
+# though each client is a separate deployment. Never use db.get() here — a
+# primary-key lookup bypasses the tenant filter.
+def _tenant_conversation(conversation_id: uuid.UUID):
+    return select(Conversation).where(Conversation.id == conversation_id, Conversation.tenant_id == _settings.tenant_id)
+
+
 async def get_conversation_by_id(db: AsyncSession, conversation_id: uuid.UUID) -> Conversation | None:
-    return await db.get(Conversation, conversation_id)
+    result = await db.execute(_tenant_conversation(conversation_id))
+    return result.scalar_one_or_none()
 
 
 async def get_conversation_by_session_id(db: AsyncSession, session_id: str) -> Conversation | None:
     """Lookup-only (unlike get_or_create_conversation) — for callers like
     the spec 16.1 data-deletion endpoint that must 404 on an unknown
     session_id rather than silently creating a fresh conversation for it."""
-    result = await db.execute(select(Conversation).where(Conversation.session_id == session_id))
+    result = await db.execute(
+        select(Conversation).where(Conversation.session_id == session_id, Conversation.tenant_id == _settings.tenant_id)
+    )
     return result.scalar_one_or_none()
 
 
 async def get_or_create_conversation(db: AsyncSession, session_id: str, customer_id: str | None = None) -> Conversation:
-    result = await db.execute(select(Conversation).where(Conversation.session_id == session_id))
-    conversation = result.scalar_one_or_none()
+    conversation = await get_conversation_by_session_id(db, session_id)
     if conversation is not None:
         return conversation
 
@@ -85,7 +94,7 @@ async def update_conversation(
     status: ConversationStatus | None = None,
     detected_language: str | None = None,
 ) -> None:
-    conversation = await db.get(Conversation, conversation_id)
+    conversation = await get_conversation_by_id(db, conversation_id)
     if conversation is None:
         return
     if status is not None:
@@ -97,7 +106,7 @@ async def update_conversation(
 
 
 async def mark_escalated(db: AsyncSession, conversation_id: uuid.UUID) -> None:
-    conversation = await db.get(Conversation, conversation_id)
+    conversation = await get_conversation_by_id(db, conversation_id)
     if conversation is None:
         return
     conversation.status = ConversationStatus.ESCALATED
@@ -176,7 +185,11 @@ async def delete_conversation_data(db: AsyncSession, conversation_id: uuid.UUID)
     within the spec's 72-hour SLA. Returns the number of messages deleted."""
     result = await db.execute(
         update(Message)
-        .where(Message.conversation_id == conversation_id, Message.is_deleted.is_(False))
+        .where(
+            Message.tenant_id == _settings.tenant_id,
+            Message.conversation_id == conversation_id,
+            Message.is_deleted.is_(False),
+        )
         .values(is_deleted=True, content=None)
     )
     await db.commit()
@@ -188,7 +201,9 @@ async def nullify_ticket_pii_for_conversation(db: AsyncSession, conversation_id:
     every ticket tied to the conversation being deleted. Returns the
     number of tickets updated."""
     result = await db.execute(
-        update(Ticket).where(Ticket.conversation_id == conversation_id).values(customer_reference=None)
+        update(Ticket)
+        .where(Ticket.tenant_id == _settings.tenant_id, Ticket.conversation_id == conversation_id)
+        .values(customer_reference=None)
     )
     await db.commit()
     return result.rowcount or 0
@@ -220,7 +235,9 @@ async def create_ticket(
 
 
 async def get_ticket_by_ticket_id(db: AsyncSession, ticket_id: str) -> Ticket | None:
-    result = await db.execute(select(Ticket).where(Ticket.ticket_id == ticket_id))
+    result = await db.execute(
+        select(Ticket).where(Ticket.ticket_id == ticket_id, Ticket.tenant_id == _settings.tenant_id)
+    )
     return result.scalar_one_or_none()
 
 
@@ -228,8 +245,7 @@ async def update_ticket_notification_status(
     db: AsyncSession, ticket_id: str, status: str, *, increment_retry: bool = False
 ) -> None:
     """Spec 17.1: records the outcome of a notify_human_team attempt."""
-    result = await db.execute(select(Ticket).where(Ticket.ticket_id == ticket_id))
-    ticket = result.scalar_one_or_none()
+    ticket = await get_ticket_by_ticket_id(db, ticket_id)
     if ticket is None:
         return
     ticket.notification_status = status
