@@ -1,10 +1,32 @@
 # Global Multilingual Live Chat Support Agent
 
-## Production-Grade MVP — Full Build Plan & Technical Specification
+## Production-Grade Product — Build Plan & Technical Specification
 
-**Version:** 1.0  
-**Target:** Production-ready MVP (small-scale real usage + strong client demo)  
-**Primary Goal:** Build a reusable, embeddable AI customer support system that is secure, multilingual, multi-agent, and genuinely deployable.
+**Version:** 2.0
+**Supersedes:** v1.0 (orders/verification scope, no dashboard)
+**Target:** A sellable, embeddable AI support worker, deployed as one isolated instance per client business.
+**Primary Goal:** Any business can paste one `<script>` tag into its website and get a multilingual AI support agent that answers from the business's own knowledge base, creates support tickets when a human is needed, and gives the business's support team a dashboard to manage those tickets.
+
+---
+
+## 0. What Changed From v1.0 (Read First)
+
+This is a **brownfield** spec. Most of the v1.0 system is already built and working (see the Development Phases table in `CLAUDE.md`, phases 1–18). v2.0 changes the product scope and adds the pieces needed to sell it.
+
+| Area | v1.0 | v2.0 |
+|---|---|---|
+| Agents | Triage, RAG, **Action**, Escalation | Triage, RAG, Escalation (**Action Agent removed**) |
+| Order lookup / refund status | Action Agent tools + order-ID/email verification | **Removed.** Order-tracking questions are answered by RAG from a KB document that points the customer to the courier's tracking page |
+| Mid-conversation verification (spec 4.1) | Built (Phase 11) | **Removed** (nothing protected is left to verify) |
+| Escalation | Ticket + team notification; customer told "Email/WhatsApp" | AI **collects the customer's email and issue**, creates a ticket, **emails the customer a confirmation** in their language, notifies the team, and the ticket **appears in the dashboard** |
+| Human dashboard | Out of scope (read-only ticket API only) | **In scope:** login, tickets, conversations, knowledge base management, widget settings, analytics, staff users |
+| Knowledge base storage | Markdown files in the repo | **Stored in Postgres**, editable/uploadable from the dashboard (files in the repo still supported as a seed) |
+| Widget | iframe + loader (Phase 12) | Same, plus **dashboard-driven customization**, RTL support, quick questions, answer feedback, and per-platform install guides |
+| Email | Generic SMTP | **Brevo SMTP relay** by default (free tier), any SMTP provider swappable by env vars |
+| LLM availability | One model + circuit breaker → "temporary difficulties" message | **Ordered multi-provider fallback chain**: 1 paid primary + free fallbacks (Gemini free key, Groq, OpenRouter free incl. DeepSeek). If the primary's quota runs out or it errors, the next model answers **in the same turn**, so the customer still gets an instant reply (section 6.1.1) |
+| Tenancy | Single-tenant per deployment, `tenant_id` everywhere | **Unchanged and confirmed:** one isolated deployment per client. `TENANT_ID` = the client's slug |
+
+**Rule change for builders:** v1.0's `CLAUDE.md` rule "never touch files belonging to phases 1–10" is **superseded** for the v2.0 phases (19+). Removing the Action Agent and redesigning escalation necessarily edits existing files (`triage.py`, `escalation.py`, `support_tools.py`, `guardrails/tools.py`, etc.). Edit only what a phase requires; do not re-scaffold or rewrite working subsystems.
 
 ---
 
@@ -12,1498 +34,1319 @@
 
 ### Product
 
-A production-grade, multilingual, AI-powered live customer support agent that can be embedded as a small chat widget on a client's website.
+A production-grade, multilingual AI support worker that a business embeds on its website as a small chat widget, plus a support dashboard for the business's staff.
 
-A website visitor opens the chat widget and communicates naturally with the AI support system in their own language.
+A website visitor opens the widget and talks to the AI in their own language, without logging in. The system:
 
-The system:
+- Detects the visitor's language and always responds in it
+- Understands intent and routes to the right specialist agent via native Agents SDK handoffs
+- Answers FAQ / policy / product questions **only** from the business's knowledge base (RAG), never inventing answers
+- When a human is needed, collects the customer's email and issue, opens a ticket, emails the customer a confirmation, and notifies the support team
+- Gives the support team a dashboard to work tickets, read full conversations, manage the knowledge base, customize the widget, and see analytics
+- Applies safety guardrails, rate limiting, and privacy-aware logging
+- Survives reconnects and keeps conversation memory
+- Is deployable for a new client in under an hour from a runbook
 
-- Detects the user's language automatically
-- Responds in the user's language
-- Understands the user's intent
-- Routes the conversation to the appropriate specialist agent
-- Retrieves answers from the client's knowledge base (RAG)
-- Performs authorized customer/order actions through tools
-- Escalates difficult or human-requested cases
-- Maintains conversation context
-- Applies safety, security and business-rule guardrails
-- Provides reliable error handling and observability
-- Is deployable as a real small-scale production system
+### There is no live human takeover inside the chat
+
+Humans never type into the customer's chat widget. A human contacts the customer **outside** the chat, by email, using the ticket.
 
 ---
 
-## 2. Product Goal
+## 2. Product & Business Model
 
-The goal is **not** to build a generic chatbot.
+### 2.1 Single-tenant per client
 
-The goal is to build a reusable **AI Customer Support Platform MVP** that can be connected to a business website.
+Each client business gets its **own isolated deployment**:
 
 ```text
-                    CLIENT WEBSITE
-                         │
-                         ▼
-                  ┌─────────────┐
-                  │ 💬 Support  │
-                  │    Widget   │
-                  └──────┬──────┘
-                         │
-                         ▼
-                  AI Support System
-                         │
-          ┌──────────────┼──────────────┐
-          ▼              ▼              ▼
-       FAQ/RAG         Actions       Human
-          │              │           Escalation
-          ▼              ▼              ▼
-       Knowledge       Orders       Support Queue
-       Base/API        /Refunds
+Client "Acme"                      Client "Zara Store"
+─────────────────                  ───────────────────
+Railway backend (acme)             Railway backend (zara)
+Vercel frontend (acme)             Vercel frontend (zara)
+Neon Postgres project (acme)       Neon Postgres project (zara)
+Upstash Redis DB (acme)            Upstash Redis DB (zara)
+Qdrant collection acme_kb          Qdrant collection zara_kb
+Brevo account / sender (acme)      Brevo account / sender (zara)
+Gemini API key (acme billing)      Gemini API key (zara billing)
 ```
 
-The MVP should be small enough to develop and deploy, but its architecture should **not** need to be thrown away when the client starts receiving real users.
+- Isolation is by infrastructure, so cross-client data leakage is impossible by design.
+- `tenant_id` columns, Redis key prefixes, and Qdrant collection names (built in Phase 17) stay in place as defence in depth. Set `TENANT_ID` to the client's slug (e.g. `acme`), not `default`.
+- One codebase, one Git repo. Each client deployment is the same code with a different set of environment variables.
+- Per-client Gemini keys keep LLM costs attributable to the right client.
+
+### 2.2 Who uses the system
+
+| User | Where | Login? |
+|---|---|---|
+| **Customer** (website visitor) | Chat widget on the client's site | No |
+| **Support agent** (client's staff) | Dashboard | Yes (email + password) |
+| **Admin** (client's owner/manager) | Dashboard | Yes, admin role |
+| **Client's web developer** | Pastes the embed snippet | No (uses install guide) |
+| **Operator** (you, the vendor) | Railway/Vercel/Neon consoles + CLI | Platform accounts |
 
 ---
 
 ## 3. Core User Experience
 
-### Customer Journey
+### 3.1 Customer journey
 
 ```text
-1. Visitor opens website
-          ↓
-2. Clicks chat widget
-          ↓
-3. Secure anonymous session is created
-          ↓
-4. Customer sends message
-          ↓
-5. Input guardrails validate request
-          ↓
-6. Triage Agent determines intent
-          ↓
-7. Native SDK handoff
-          ↓
-   ┌──────┼──────────┐
-   ↓      ↓          ↓
-  RAG   Action   Escalation
-   │      │          │
-   └──────┼──────────┘
-          ↓
-8. Specialist handles request
-          ↓
-9. Output validation
-          ↓
-10. Response streamed to widget
-          ↓
-11. Conversation/session persisted
-          ↓
-12. Trace + operational metrics recorded
+1. Visitor opens the client's website
+        ↓
+2. Clicks the chat bubble (bottom-right/left, client's brand color)
+        ↓
+3. Anonymous signed session is created (no login)
+        ↓
+4. Greeting + 3–4 quick-question buttons appear
+        ↓
+5. Visitor types in any language (English, Urdu, Roman Urdu, Arabic, Spanish, …)
+        ↓
+6. Input guardrails validate the message
+        ↓
+7. Triage Agent → native SDK handoff
+        ↓
+   ┌──────────────┴──────────────┐
+   ↓                             ↓
+ RAG Agent                  Escalation Agent
+ (FAQ / policy / product /  (human requested, unresolved,
+  delivery time / returns /  complaint, sensitive)
+  exchange / how to track)       │
+   │                             ↓
+   │                     Asks for email + issue
+   │                             ↓
+   │                     Ticket created → confirmation email
+   │                     to customer → team notified →
+   │                     visible in dashboard
+   └──────────────┬──────────────┘
+                  ↓
+8. Output guardrail; response streamed to widget
+        ↓
+9. Conversation persisted; 👍/👎 feedback available on each answer
+```
+
+### 3.2 Support staff journey
+
+```text
+Team gets Slack/email alert "New ticket T-000142"
+        ↓
+Opens dashboard → Tickets → T-000142
+        ↓
+Sees: customer email, language, AI summary (in staff language),
+full original-language transcript, priority
+        ↓
+Assigns to self → status IN_PROGRESS → adds internal note
+        ↓
+Replies to the customer from their own email client
+(customer's confirmation email has Reply-To = client support inbox)
+        ↓
+Marks RESOLVED → CLOSED
+```
+
+### 3.3 Client developer journey
+
+```text
+Receives one line from the vendor:
+<script src="https://chat.acme.com/widget-loader.js" async></script>
+        ↓
+Pastes it before </body> (or follows the WordPress / Shopify / Wix /
+Webflow / Next.js guide)
+        ↓
+Done. Colors, logo, greeting, position are controlled from the dashboard.
 ```
 
 ---
 
-## 4. Important Authentication Decision
+## 4. Authentication Decisions
 
-### Customer login is NOT required for opening chat
+| Who | Mechanism |
+|---|---|
+| Customer in widget | **Anonymous** signed session token (HMAC-SHA256, 24h), already built (Phase 6, spec 12.1). No customer accounts, no customer verification. |
+| Dashboard staff | Email + password. Password hashed with **argon2id** (or bcrypt). Server issues a **JWT in an httpOnly, Secure, SameSite=Lax cookie**. Session TTL `STAFF_SESSION_TTL_HOURS` (default 12). |
+| Automation / CLI | `ADMIN_API_KEY` bearer (already built for re-ingestion and data deletion). |
 
-This is a public website support widget.
+### 4.1 Removed: customer verification
 
-A visitor should be able to:
+v1.0 section 4.1 (order ID + email verification) is removed together with the Action Agent. Nothing in v2.0 exposes customer-specific data to the chat, so no verification is required. The customer email collected during escalation is **contact information**, not a credential, and grants no access to anything.
 
-```text
-Open Widget → Start Chat → Ask FAQ
-```
+### 4.2 Staff auth rules
 
-without creating an account.
+- First admin is created by CLI: `python -m backend.scripts.create_admin --email owner@acme.com` (prompts for a password; never accepted as a command-line argument).
+- Admins can invite/create agents, deactivate users, and reset roles. Agents cannot manage users or settings.
+- Login is rate-limited: 5 failed attempts per email+IP per 15 minutes, then a 15-minute lockout for that pair.
+- Password reset: time-limited (30 min), single-use token sent by email.
+- Passwords: minimum 10 characters.
+- Every staff action that changes data writes a `ticket_events` / audit row (who, what, when).
 
-The system creates a **secure anonymous session**.
+### 4.3 Dashboard ↔ API cookie topology
 
-```text
-visitor → secure session_id → WebSocket → conversation
-```
+The dashboard (Vercel) and the API (Railway) are on different domains, so a browser will not reliably send a cross-site cookie. **The dashboard calls the API through Next.js rewrites** (`/api/backend/:path*` → `${BACKEND_URL}/:path*`). From the browser's point of view the dashboard and its API are then same-origin and the staff cookie is first-party.
 
-### When authentication/authorization becomes necessary
-
-Authentication is required only when the user requests access to private/customer-specific information or actions.
-
-| Request Type                     | Auth Required? |
-|----------------------------------|----------------|
-| "What is your return policy?"    | No             |
-| "Where is order #12345?"         | Yes (verification) |
-| "Cancel my order"                | Yes + Authorization |
-| "Process my refund"              | Yes + Business rules + possibly human approval |
-
-**MVP Support:**
-
-- Guest (anonymous) sessions
-- Optional authenticated customer context
-- Authorization checks for protected actions
-
-Do **not** build a complete customer account/authentication platform from scratch unless the client requires it.
-
-### 4.1 Mid-Conversation Verification Flow
-
-When an anonymous user requests a protected action (e.g., "Where is my order #12345?"), the Action Agent triggers a **verification challenge** before executing the tool.
-
-**MVP verification mechanism: Order ID + email match.**
-
-```text
-1. User requests protected action
-         ↓
-2. Action Agent detects auth required
-         ↓
-3. Agent asks user for verification:
-   "To look up your order, please provide the email address
-    associated with order #12345."
-         ↓
-4. User provides email
-         ↓
-5. Backend verification tool checks:
-   verify_customer(order_id="12345", email="user@example.com")
-         ↓
-6a. Match → Session is upgraded to "verified" for this
-    customer_id. Subsequent requests for the same customer
-    do not require re-verification within the session.
-         ↓
-6b. No match → Agent responds:
-    "The email address doesn't match our records for that order.
-     Please double-check and try again."
-         ↓
-7. After 3 failed attempts → Agent offers escalation.
-```
-
-**Verification scope:** Per-session, per-customer. Once verified for customer X, the user can perform any authorized action for customer X within the same session without re-verifying.
-
-**Verification state:** Stored in Redis session data as `verified_customer_ids: ["cust_123"]`.
-
-**Tool-level enforcement:** Every protected tool checks `session.verified_customer_ids` before execution. If the relevant customer is not verified, the tool returns a structured error that triggers the verification challenge.
-
-**Security constraints:**
-- Verification attempts are rate-limited: 5 attempts per session per 10-minute window.
-- Failed attempts are logged with `trace_id` for abuse monitoring.
-- The email is not stored in conversation messages — it's passed to the verification tool and discarded from the message history after verification.
-
-**Future extensibility:** The verification mechanism is behind an interface (`verify_customer(identifier, credential)`) so it can be swapped for OTP or magic-link verification without changing the agent or tool layer.
+The **widget does not use this proxy**, because Vercel rewrites cannot proxy WebSockets. The widget connects directly to the backend over WSS, and `ALLOWED_ORIGINS` must include the widget host (see 12.3).
 
 ---
 
 ## 5. High-Level Architecture
 
 ```text
-                         ┌──────────────────────┐
-                         │    CLIENT WEBSITE    │
-                         │  Next.js / React     │
-                         │  Chat Widget         │
-                         └──────────┬───────────┘
-                                    │
-                              WebSocket / HTTPS
-                                    │
-                                    ▼
-                         ┌──────────────────────┐
-                         │       FastAPI        │
-                         │    API Gateway       │
-                         │                      │
-                         │ Auth / Rate Limit    │
-                         │ Validation           │
-                         │ Session Management   │
-                         └──────────┬───────────┘
-                                    │
-                                    ▼
-                         ┌──────────────────────┐
-                         │ OpenAI Agents SDK    │
-                         │    Triage Agent      │
-                         └──────────┬───────────┘
-                                    │
-               ┌────────────────────┼────────────────────┐
-               │                    │                    │
-               ▼                    ▼                    ▼
-       ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-       │  RAG Agent   │     │ Action Agent │     │ Escalation   │
-       │              │     │              │     │ Agent        │
-       │ Qdrant Tool  │     │ Business     │     │ Human        │
-       │              │     │ Tools        │     │ Handoff      │
-       └──────┬───────┘     └──────┬───────┘     └──────┬───────┘
-              │                    │                    │
-              ▼                    ▼                    ▼
-          Qdrant             Client APIs/DB        Support Queue
+   CLIENT WEBSITE                         CLIENT STAFF
+ ┌──────────────────┐                   ┌──────────────────┐
+ │ <script loader>  │                   │  Browser         │
+ │  └─ iframe       │                   │  /dashboard      │
+ │     /widget      │                   └────────┬─────────┘
+ └────────┬─────────┘                            │ HTTPS (same-origin
+          │ WSS + HTTPS                          │ via Next.js rewrites)
+          ▼                                      ▼
+ ┌─────────────────────────────────────────────────────────┐
+ │                 Next.js frontend (Vercel)               │
+ │   /widget (embeddable)        /dashboard (staff only)   │
+ └────────┬───────────────────────────────┬────────────────┘
+          │ WSS (direct)                  │ HTTPS
+          ▼                               ▼
+ ┌─────────────────────────────────────────────────────────┐
+ │                  FastAPI backend (Railway)              │
+ │  Session tokens · Rate limits · Guardrails · Staff auth │
+ │  WebSocket handler · Staff APIs · Widget config API     │
+ └────────┬───────────────┬──────────────┬─────────────────┘
+          ▼               ▼              ▼
+   OpenAI Agents SDK   Neon Postgres   Upstash Redis
+   Triage → RAG        (durable)       (sessions, limits,
+          → Escalation                  locks)
+          │       │
+          ▼       ▼
+       Qdrant   Brevo SMTP ──► customer confirmation email
+     (KB vectors)          └─► team email   + Slack webhook
 ```
 
 ### 5.1 Widget Embedding Mechanism
 
-The widget is embedded via an **iframe** pointing to the hosted widget page (`/widget`).
+Built in Phase 12; v2.0 keeps the mechanism and adds configuration.
 
-The client website includes a small loader script (`<script>`) that creates and manages the iframe:
+- The client's site loads `widget-loader.js` from the client's widget host. The loader creates a sandboxed iframe pointing at `/widget`.
+- iframe attributes: `sandbox="allow-scripts allow-same-origin allow-forms allow-popups"`, `allow="clipboard-write"`.
+- The session token is created and stored **inside** the iframe only. Nothing sensitive crosses `postMessage`; only `open` / `close` / `toggle` / `resize` / `unread` commands do, and they are origin-validated.
+- `/widget` sends `Content-Security-Policy: frame-ancestors 'self' <WIDGET_ALLOWED_EMBEDDERS>`. In v2.0 the embedder list is **editable in the dashboard** (Widget Settings → Allowed websites) and stored in Postgres. The Next.js `/widget` route reads it from `GET /api/widget/config`, falling back to the env var. Do not use `X-Frame-Options: ALLOW-FROM`; it is deprecated and ignored by modern browsers.
+- `/dashboard` sends `frame-ancestors 'none'` and `X-Robots-Tag: noindex`.
+- Mobile (viewport < 768px): the iframe expands to full screen with a close control. This is already built and must be kept.
+- Public loader API: `window.SupportChat.open()`, `.close()`, `.toggle()`. Already built.
 
-```html
-<script>
-  (function() {
-    var iframe = document.createElement('iframe');
-    iframe.src = 'https://<widget-host>/widget?tenant=default';
-    iframe.style.cssText = 'position:fixed;bottom:20px;right:20px;width:400px;height:600px;border:none;z-index:9999;';
-    iframe.setAttribute('allow', 'clipboard-write');
-    iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
-    document.body.appendChild(iframe);
-  })();
-</script>
-```
-
-**Why iframe:** Security isolation — the widget runs in its own origin, preventing the host page's JavaScript from accessing widget DOM, session tokens, or conversation data. The sandbox attribute restricts capabilities.
-
-**Session token handoff:** The session is created entirely within the iframe. The iframe's JavaScript calls `POST /api/sessions/create` directly (same origin as the widget). No tokens cross the iframe boundary to the host page.
-
-**CSP implications for the client website:** The client must allow `frame-src https://<widget-host>` in their Content-Security-Policy. The widget backend sets `X-Frame-Options: ALLOWFROM` (or `Content-Security-Policy: frame-ancestors <client-domain>`) to restrict which sites can embed the widget — preventing clickjacking.
-
-**CORS:** Since the iframe is same-origin with the backend, standard WebSocket and API calls from the widget do not trigger CORS. The `ALLOWED_ORIGINS` configuration (Section 12.3) applies only to direct API access from non-widget clients.
-
-**Responsive behavior:** The loader script detects mobile viewports (width < 768px) and expands the iframe to full-screen with a close button overlay.
-
-**Communication between host page and widget (optional):** The loader script can listen for `postMessage` events from the widget for open/close/minimize commands. Messages are validated against the widget origin. No sensitive data (tokens, conversation content) is passed via `postMessage`.
+**Correction to v1.0 §5.1:** v1.0 said the iframe is same-origin with the backend, so CORS does not apply. With the widget on Vercel and the API on Railway that is false. The widget host is a cross-origin caller of the API, so it **must** be in `ALLOWED_ORIGINS`.
 
 ---
 
 ## 6. Technology Stack
 
 ### Frontend
-- Next.js + TypeScript
+- Next.js + TypeScript (one app serving both `/widget` and `/dashboard`; keep the router convention the existing app already uses)
 - Tailwind CSS
-- WebSocket client
-- Embeddable chat widget
+- WebSocket client (existing `frontend/lib/websocket.ts`)
+- Charts in the dashboard: a lightweight library (e.g. Recharts)
 
 ### Backend
-- Python 3.11+
-- FastAPI
-- WebSockets
-- Pydantic
-- Uvicorn
+- Python 3.11+, FastAPI, Uvicorn, Pydantic, WebSockets
+- SQLAlchemy (async) + Alembic
+- `argon2-cffi` (password hashing), `PyJWT` (staff JWT), `email-validator` (email syntax + deliverability check)
+- `pypdf` / `python-docx` for knowledge-base uploads
 
-### Agent Orchestration
-- OpenAI Agents SDK
-  - Agents
-  - Native handoffs
-  - Function tools
-  - Input / Output / Tool guardrails
-  - Sessions
-  - Human-in-the-loop
-  - Tracing
+### Agent orchestration
+- OpenAI Agents SDK: Agents, native handoffs, function tools, input/output/tool guardrails, sessions
 
 ### LLM
-- Gemini API (gemini-2.0-flash or gemini-2.5-flash recommended for MVP)
-- Model provider must be isolated behind a configuration layer
+- **Primary (paid):** Gemini Flash through its OpenAI-compatible endpoint (see 6.1). The free tier's daily quota repeatedly broke live testing during v1.0, so the primary must be on a paid key.
+- **Fallbacks (free):** any OpenAI-compatible Chat Completions provider with tool calling. Default chain: Gemini free key (separate Google project) → Groq free tier → OpenRouter `:free` models (e.g. DeepSeek). See 6.1.1.
 
 ### Embeddings
-- Multilingual embedding model (`gemini-embedding-001` or current equivalent)
+- `gemini-embedding-001` (3072 dimensions, multilingual)
 
-### Vector Database
-- Qdrant (Cloud free tier or self-hosted)
+### Data
+- **Neon** Postgres: durable data
+- **Upstash** Redis: sessions cache, rate limits, locks
+- **Qdrant** Cloud: knowledge-base vectors
 
-### Persistent Data
-- PostgreSQL → durable application data
-- Redis → session state, rate limiting, caching
+### Email
+- **Brevo** SMTP relay (default). Free plan: 300 emails/day, no credit card. Each escalation sends 2 emails (customer + team), so the free plan covers about 150 escalations/day per client.
+- Provider-agnostic: any SMTP service (Gmail Workspace, Resend, Amazon SES, Mailgun) can replace Brevo by changing the `SMTP_*` env vars only.
 
-### Deployment (Recommended for MVP)
-- Frontend: Vercel
-- Backend: Railway or Render
-- PostgreSQL: Railway / Supabase / Neon
-- Redis: Upstash
-- Qdrant: Qdrant Cloud free tier or Docker
+### Deployment
+- Frontend: Vercel · Backend: Railway · Postgres: Neon · Redis: Upstash · Qdrant: Qdrant Cloud
 
 ---
 
 ## 6.1 Model Provider Setup (Gemini + OpenAI Agents SDK)
 
-**Important:** Gemini does not have a native OpenAI platform key. To use Gemini with the OpenAI Agents SDK, we must use Gemini’s OpenAI-compatible endpoint.
-
-### Recommended Implementation (`model_provider.py`)
+Defined **once** in `backend/model_provider.py` and imported everywhere.
 
 ```python
 import os
-from dotenv import load_dotenv
-from agents import (
-    Agent,
-    Runner,
-    AsyncOpenAI,
-    OpenAIChatCompletionsModel,
-    set_tracing_disabled
-)
+from agents import AsyncOpenAI, OpenAIChatCompletionsModel, set_tracing_disabled
 
-load_dotenv()
-
-# Disable tracing because we are not using OpenAI platform keys
-set_tracing_disabled(True)
+set_tracing_disabled(True)  # required: SDK would otherwise try to send traces to OpenAI
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL_NAME = "gemini-2.0-flash"   # or "gemini-2.5-flash"
+MODEL_NAME = os.getenv("MODEL_NAME", "gemini-flash-latest")  # read from env, never hardcoded
 
-# Create OpenAI-compatible client pointing to Gemini
 external_client = AsyncOpenAI(
     api_key=GEMINI_API_KEY,
     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
 )
 
-# Wrap it as a Chat Completions model
-# Note: Use OpenAIChatCompletionsModel (not the default Responses API model)
-gemini_model = OpenAIChatCompletionsModel(
-    model=MODEL_NAME,
-    openai_client=external_client,
-)
+gemini_model = OpenAIChatCompletionsModel(model=MODEL_NAME, openai_client=external_client)
 ```
 
-### Key Rules:
+Rules:
+1. Always `OpenAIChatCompletionsModel` (Gemini's compatibility layer supports Chat Completions only).
+2. Always `set_tracing_disabled(True)`.
+3. `gemini_model` defined once; every `Agent(...)` gets `model=gemini_model`.
+4. `Runner.run()` / `Runner.run_streamed()` in async code. Never `Runner.run_sync()` in async paths.
+5. **`MODEL_NAME` must be read from the environment.** (v1.0's snippet hardcoded it, so the env var did nothing.) Docs, `.env.example`, and code must all state the same default.
+6. In v2.0 the snippet above becomes provider **#1** of the fallback chain (6.1.1). Agents receive `model=chat_model`, the single `FallbackChatModel` instance defined in `model_provider.py`. The "define once, import everywhere" rule still holds; only the object changes.
 
-1. **Always use `OpenAIChatCompletionsModel`** — Gemini’s OpenAI-compatible layer only supports Chat Completions, not the Responses API.
-2. **Always call `set_tracing_disabled(True)`** — otherwise the SDK tries to send traces to OpenAI and fails.
-3. Define `gemini_model` **only once** in `model_provider.py` and import it everywhere.
-4. Pass `model=gemini_model` to every `Agent(...)`.
-5. Use `Runner.run()` (async) inside FastAPI WebSocket handlers. Avoid `Runner.run_sync()` in async contexts.
+### 6.1.1 Multi-model fallback chain (new, required)
 
-### Example Agent Usage:
+**Goal:** a provider running out of quota, rate-limiting, timing out, or returning 5xx must never leave a customer without a reply. The next provider in the chain answers in the same turn, typically adding under 1–2 seconds.
 
-```python
-from model_provider import gemini_model
-from agents import Agent
+**Chain (configured per client by env vars, 22.1):**
 
-rag_agent = Agent(
-    name="RAG Agent",
-    instructions="...",
-    model=gemini_model,
-    tools=[search_knowledge_base],
-)
-```
+| # | Provider | Tier | Why it is in the chain |
+|---|---|---|---|
+| 1 | Gemini Flash (paid key) | Paid | Primary. Best quality, best Urdu/Arabic, highest limits |
+| 2 | Gemini Flash (free key, separate Google project) | Free | Same model and prompts, so identical behavior. Its free daily quota covers most primary outages |
+| 3 | Groq (e.g. `llama-3.3-70b-versatile`, or the current tool-capable model) | Free | Very fast, OpenAI-compatible, supports tool calling, no credit card. Free limits are per model and change; check the Groq console |
+| 4 | OpenRouter `:free` model (e.g. a DeepSeek `:free` variant, or `openrouter/free`) | Free | Last resort. Limited to 20 requests/min and 50/day (1,000/day after a one-time $10 credit purchase). `:free` models rotate out without notice, so keep this last |
+| (opt.) | DeepSeek official API | Paid, very cheap | DeepSeek's own API has **no free tier** (pay-as-you-go), but it costs very little. Use it as #2 when a client wants a cheap paid backup instead of free ones |
 
-### 6.1.1 LLM Fallback Strategy
+Any OpenAI-compatible Chat Completions endpoint with function calling can be added. Up to 5 providers.
 
-When the Gemini API is unavailable or rate-limited, the system applies the following resilience strategy:
+**Implementation: `FallbackChatModel` (`backend/llm/fallback_model.py`)**
+- Implements the Agents SDK `Model` interface (`get_response`, `stream_response`) and wraps an ordered list of `OpenAIChatCompletionsModel` instances, one per provider. Handoffs, tools, and guardrails stay exactly as they are; this is **not** custom routing, only model selection.
+- **Per-provider health state** (in Redis, in-memory fallback): `ok` / `cooling` / `open`.
+  - `429` with a quota/daily-limit message → `cooling` until `Retry-After` / `X-RateLimit-Reset` if given, else 15 min (free daily quotas: until 00:00 UTC of the provider, re-probed hourly).
+  - `429` short-term rate limit → `cooling` for `Retry-After` (default 20 s).
+  - 5xx / timeout / connection error → counts toward that provider's circuit breaker (5 failures in 60 s → `open` for 30 s, then one half-open probe). This replaces v1.0's single global breaker.
+  - `401/403` (bad or revoked key) → `open` for 1 hour + ERROR log + team alert.
+  - `400` from a request the model could not handle (e.g. tool-schema rejection) → try the next provider for this call only; do not mark the provider unhealthy.
+- **Selection:** each model call goes to the first provider in order whose state is `ok` (or due for a half-open probe). `cooling`/`open` providers are skipped instantly, so a dead provider costs **zero** latency after the first failure.
+- **Proactive budget:** each provider has optional `RPM`/`RPD` limits in config. A Redis counter skips a free provider *before* it would return 429.
+- **Fast failover, not slow retries:** at most 1 quick retry on the same provider (only for timeouts/5xx, 300 ms delay), then move on. Per-attempt timeouts: time-to-first-token 8 s (primary) / 10 s (fallbacks), whole call 30 s.
+- **Streaming:** if a provider fails **before** the first `response_delta` is sent, switch silently. If it fails **mid-stream**, send `response_retracted` (reason `provider_switch`, replacement `""`) and re-run that agent step on the next provider, streaming fresh deltas. The customer sees a short restart, never an error.
+- **Per-provider request shaping:** config flags per provider (`supports_parallel_tool_calls`, `supports_strict_schema`, `max_output_tokens`, `temperature`), so `ModelSettings` fields a provider rejects are stripped for that provider only.
+- **Mixed-provider turns are allowed:** e.g. Triage on #1, RAG step on #3 after #1 fails mid-turn. History is passed as standard Chat Completions messages; tool-call IDs must be provider-neutral strings (normalize if a provider rejects the format).
+- **All providers down** (or all `cooling`/`open`): only then does the customer see the degraded message, in their language:
+  > "I'm experiencing temporary difficulties. Please try again in a few moments, or I can connect you with a support agent."
+  An escalation request still works in that state: the backend offers a minimal deterministic ticket form in the widget (email + issue) that does not need an LLM.
+- **Quality guard on fallbacks:** the existing output guardrails (language consistency, leakage, safety) run on every provider's output. If a fallback answers in the wrong language, the existing retry/retraction path handles it.
+- **Observability:** every assistant message stores `metadata.llm_provider` and `metadata.llm_model`. Metrics `llm_requests_total{provider,model,status}`, `llm_failover_total{from,to,reason}`. `/health` `llm` = `ok` (primary healthy), `degraded` (serving from a fallback), `down` (no provider available).
+- **Alerting:** when traffic has been served by a fallback for more than 5 minutes, or a provider is `open` because of `401/403`, send one Slack/email alert to the team (max 1 per provider per hour) so the operator can top up or fix the paid key.
 
-**Retry with exponential backoff:**
-- Base delay: 1 second
-- Maximum delay: 30 seconds
-- Maximum attempts: 3
-- Jitter applied to each delay to prevent thundering herd.
+**Embeddings are different and cannot switch models.** Vectors from different embedding models live in different spaces, so a query embedded by model B cannot search a collection built with model A.
+- Query embeddings use `gemini-embedding-001` on the **paid key**, falling back to the **same model on the free Gemini key** (identical vectors).
+- Query embeddings are cached in Redis for 24 h (key = SHA-256 of normalized query), which also cuts quota use.
+- If both keys fail, the RAG tool returns `KB_UNAVAILABLE`. The agent then says, in the customer's language, that it cannot reach the knowledge base right now and offers to create a ticket. Escalation needs no embeddings.
 
-**Circuit breaker:**
-- Opens after 5 consecutive failures within a 60-second sliding window.
-- Half-open probe after 30 seconds of open state.
-- When open, requests fail fast without calling the LLM.
+**Data-privacy note for clients:** some free tiers may log or use prompts for model improvement. Each provider's data policy must be reviewed, and the client told which providers are enabled (listed in the dashboard, 18.1). A client can disable any free provider by removing its env vars.
 
-**Graceful degradation:**
-- When circuit breaker is open or all retries fail, the user receives:
+**Before a provider is enabled for a client** it must pass the routing + multilingual + escalation test suites when forced as the only provider (`LLM_FORCE_PROVIDER=<n>`, test/staging only). A provider that cannot hold the multilingual rule or call tools reliably stays out of the chain.
 
-```text
-"I'm experiencing temporary difficulties. Please try again in a few moments, or I can connect you with a support agent."
-```
+### 6.1.2 Tracing
 
-**Secondary model endpoint (optional):**
-- Configure `FALLBACK_MODEL_NAME` env var to point to an alternative model endpoint.
-- If primary model fails after retries, system attempts the fallback model before triggering degradation.
+OpenAI SDK tracing stays disabled. Tracing = `structlog` structured logs with a per-message `trace_id` (already built, Phase 8).
 
-### 6.1.2 Tracing Contradiction Resolution
+### 6.2 Database migrations (Alembic, already built)
 
-**Problem:** Section 6.1 disables OpenAI SDK tracing (`set_tracing_disabled(True)`) because Gemini does not use OpenAI platform keys. However, observability requirements (Sections 15 and 23) list "Tracing" as required.
-
-**Resolution:** Application-level structured logging with correlation IDs is the tracing mechanism for this system. OpenAI SDK tracing is replaced entirely.
-
-**Implementation:**
-- Each inbound request receives a `trace_id` (UUID4) generated at the WebSocket handler or HTTP middleware layer.
-- The `trace_id` is propagated through all layers: service methods, agent invocations, tool calls, guardrail evaluations, and database queries.
-- Logging uses Python `structlog` with JSON output in production, console renderer in development.
-- Every structured log entry includes the `trace_id`, enabling full request reconstruction from logs.
-- See Section 15.1 for the complete observability specification.
-
-### 6.2 Database Migration Strategy
-
-**Tool: Alembic** (SQLAlchemy's migration framework).
-
-All schema changes are managed via versioned migration scripts in `backend/db/migrations/`.
-
-Alembic configuration file: `backend/alembic.ini`.
-
-Migration environment: `backend/db/migrations/env.py`.
-
-**Workflow:**
-
-```text
-1. Developer modifies SQLAlchemy models in backend/db/models.py
-         ↓
-2. Generate migration:
-   alembic revision --autogenerate -m "description"
-         ↓
-3. Review generated migration script in migrations/versions/
-         ↓
-4. Apply locally:
-   alembic upgrade head
-         ↓
-5. Commit migration file with the code change
-         ↓
-6. CI runs: alembic upgrade head (against test database)
-         ↓
-7. Production deployment runs: alembic upgrade head (before app startup)
-```
-
-**CI/CD integration (extends Section 22.1):** Add a `migrate` step to the CI `test` job that runs `alembic upgrade head` against the test PostgreSQL service before running integration tests. Production deployments run `alembic upgrade head` as a pre-start command (Render/Railway pre-deploy hook or Procfile `release` command).
-
-**Rollback:** Each migration includes a `downgrade()` function. Rollback via `alembic downgrade -1`. For MVP, rollback is a manual operation — automated rollback on deployment failure is out of scope.
-
-**Conventions:**
-- One migration per logical change.
-- Migration filenames include a human-readable description.
-- Destructive migrations (drop column, drop table) require explicit confirmation in the migration script docstring.
-- All migrations are idempotent where possible.
-
-**Folder structure note:** Add `backend/db/migrations/` to the folder structure (Section 21) — contains Alembic migration scripts.
+- All schema changes go through Alembic (`backend/alembic.ini`, `backend/db/migrations/`).
+- **Neon connection strings:** the app uses Neon's **pooled** URL (`DATABASE_URL`). Alembic uses the **direct, non-pooler** URL (`DATABASE_URL_DIRECT`; fall back to `DATABASE_URL` if unset). Migrations through PgBouncer's transaction pooler are unreliable.
+- Always run Alembic from the project root, or with `DATABASE_URL` exported. Running from `cd backend` silently misses `.env` (v1.0 Phase 7 footgun).
+- Production runs `alembic upgrade head` **exactly once** per deploy: Railway `releaseCommand` only. Remove duplicate migration runs from the Dockerfile `CMD` / Procfile if both exist.
+- Destructive migrations (drop column/table) state so explicitly in the migration docstring.
 
 ---
 
 ## 7. Agent Architecture
 
-### 7.1 Triage Agent (Entry Point)
-
-**Responsibility:**
-- Detect user's language
-- Classify intent
-- Decide which specialist agent should handle the request
-- Detect explicit human requests or low-confidence cases
-
-**Routing:**
+Three customer-facing agents. Routing uses **native SDK `handoffs` only**. No if/else intent routing.
 
 ```text
-FAQ / Policy / Product     → RAG Agent
-Order / Account / Action   → Action Agent
-Human request / unresolved → Escalation Agent
+Triage Agent ──handoff──► RAG Agent
+     │                       │ (insufficient info / customer unhappy)
+     │                       └──handoff──► Escalation Agent
+     └──────────handoff─────────────────► Escalation Agent
 ```
 
-Use the Agents SDK's native `handoffs` mechanism. Do **not** build custom if-else routing.
+### 7.1 Triage Agent (entry point)
 
----
+- Detects language and intent.
+- Routing:
+  - FAQ, policy, product, pricing, delivery times, returns, exchanges, warranty, payment methods, "where is my order / how do I track" → **RAG Agent**
+  - Explicit human request, complaint, angry customer, legal/safety issue, damaged/wrong item, payment dispute, anything the RAG Agent could not resolve → **Escalation Agent**
+  - Greetings and small talk: Triage replies briefly itself and offers help; no handoff needed.
+- Must not answer policy questions itself.
 
 ### 7.2 RAG Agent
 
-**Responsibility:** Answer questions using the business knowledge base only.
+- Tool: `search_knowledge_base(query)` (existing).
+- Answers **only** from retrieved chunks. Never invents policy, prices, dates, or contact details.
+- If retrieval returns nothing or is insufficient: says (in the customer's language) "I don't have enough information to answer that accurately", then either asks one clarifying question or offers to connect the customer with the support team (handoff to Escalation if they accept).
+- When the search tool returns zero chunks, the backend records `metadata.rag_abstained = true` on the assistant message. This feeds the "Unanswered questions" analytics (18.6).
+- **Order tracking:** answered from a KB document (e.g. `knowledge_base/policies/order-tracking.md`) that explains how to track with the courier, with the courier's tracking URL. The agent never claims to know a specific order's status.
 
-**Critical Rule:**  
-The RAG Agent must **never invent** company policy.
+### 7.3 Escalation Agent
 
-If retrieved information is insufficient:
+Handles explicit human requests, unresolved questions, complaints, and sensitive cases.
+
+**Tools:** `create_support_ticket(...)`.
+
+**Conversation flow:**
 
 ```text
-"I don't have enough information to answer that accurately."
+1. Acknowledge, in the customer's language, that a human will help.
+2. If not already given in the conversation, ask for:
+     • email address (required)
+     • a short description of the issue (required; if the conversation
+       already makes it clear, summarize it and ask the customer to confirm)
+     • name (optional; ask once, never insist)
+3. Read the email back for confirmation if it looks unusual
+   (e.g. "gmial.com"). Never guess or "fix" an email silently.
+4. Call create_support_ticket.
+5. On success, tell the customer (in their language):
+     "Your request has been forwarded to our support team (ticket T-000142).
+      We've sent a confirmation to <email>. Our team will contact you by email soon."
+6. On a validation error (bad email), ask again. After 2 failed attempts,
+   tell the customer they can reach the business at SUPPORT_REPLY_TO.
+7. On a rate-limit/duplicate result, tell the customer their existing ticket number.
 ```
 
-Then either clarify or escalate.
-
----
-
-### 7.3 Action Agent
-
-**Responsibility:** Perform customer-specific operations through controlled tools.
-
-**Initial Tools:**
-- `lookup_order_status()`
-- `check_refund_status()`
-- `create_support_ticket()`
-
-**Future Tools (with strict controls):**
-- `request_refund()`
-- `cancel_order()`
-- `update_shipping_address()`
-
-### Tool Definition Pattern
-
-Always use the `@function_tool` decorator from the Agents SDK:
+**`create_support_ticket` signature (what the LLM sees):**
 
 ```python
-from agents import function_tool
-
 @function_tool
-def lookup_order_status(order_id: str) -> str:
-    """Look up the current status of a customer's order.
+async def create_support_ticket(
+    ctx: RunContextWrapper[SupportContext],
+    customer_email: str,
+    issue_description: str,
+    summary_for_staff: str,
+    customer_language: str,
+    priority: str = "normal",
+    customer_name: str | None = None,
+) -> str:
+    """Create a support ticket so a human agent can contact the customer by email.
 
     Args:
-        order_id: The order ID provided by the customer.
+        customer_email: Email address exactly as the customer typed it.
+        issue_description: The customer's issue in their own words/language.
+        summary_for_staff: 1–3 sentence neutral summary of the issue IN ENGLISH
+            for the support team (or the configured staff language).
+        customer_language: Language code of the customer, e.g. "en", "ur",
+            "ur-Latn" (Roman Urdu), "ar", "es", "fr".
+        priority: "low", "normal", "high", or "urgent". Use "high" for
+            complaints/damaged items, "urgent" only for safety/legal issues.
+        customer_name: Customer's name if they gave it, otherwise omit.
     """
-    # Mock or real DB/API call
-    mock_orders = {"12345": "Shipped, arriving in 2 days", "67890": "Processing"}
-    return mock_orders.get(order_id, "Order ID not found. Please double-check the order number.")
 ```
 
-**Rules:**
-- The docstring (especially the Args section) is what the LLM sees — write it clearly.
-- Return plain strings or simple serializable data.
-- Define tools **before** the Agent definitions that use them.
-- Sensitive tools must have Tool Guardrails + Authorization checks.
+**What the backend does (deterministic, not the LLM).** The tool guardrail runs first:
+
+1. Validate `customer_email` with `email-validator` (syntax + domain deliverability). Reject → structured `TICKET_INVALID_EMAIL` result.
+2. Validate `customer_language` against an allowlist; unknown → `"en"`.
+3. Validate `priority` against the enum; unknown → `"normal"`.
+4. Length limits: `issue_description` ≤ 2,000 chars, `summary_for_staff` ≤ 600 chars, name ≤ 100 chars.
+5. Abuse limits (Redis, see 13.1): per session, per IP, per email. If the session already has an `OPEN`/`ASSIGNED`/`IN_PROGRESS` ticket, return `TICKET_ALREADY_EXISTS` with its number instead of creating a duplicate.
+6. Strip control characters and HTML from all text fields.
+
+Then the service runs:
+
+7. Insert the ticket (status `OPEN`, human-readable number `T-000142`), link it to the conversation, write a `ticket_events` row `created`.
+8. Mark the conversation `ESCALATED` (`escalated_at` set).
+9. Send emails **after commit, asynchronously** (fire-and-forget with retries, 14.1):
+   - **Customer confirmation** in `customer_language` (17.2)
+   - **Team notification** email to `ESCALATION_EMAIL_TO` + Slack Block Kit message, both with a **dashboard deep link** `${DASHBOARD_URL}/dashboard/tickets/<id>`
+10. Record per-channel delivery status on the ticket. Failures never block the ticket or the chat reply; the reconciliation task retries them (already built, Phase 7).
+11. Return `TICKET_CREATED: T-000142` to the agent.
+
+**After escalation the chat stays usable.** The customer can keep asking FAQ questions. New messages are appended to the same conversation and appear in the ticket's transcript in the dashboard.
+
+### 7.4 Multilingual rule (repeat in every agent)
+
+Each of Triage, RAG, and Escalation includes, verbatim:
+
+> Always respond in the same language the user wrote in, unless the user explicitly requests another language.
+
+Handoffs replace the active instructions, so this cannot live in Triage only.
+
+### 7.5 Removed in v2.0
+
+- `backend/agents/action.py` (Action Agent)
+- `backend/tools/order_tools.py` (`lookup_order_status`, `check_refund_status`)
+- `backend/auth/verification.py`, `backend/services/verification_service.py`, `backend/tools/verification_tools.py`
+- `authorize_order_access` / `get_order_owner` and the `VERIFICATION_REQUIRED` challenge in `backend/guardrails/tools.py` / `backend/auth/authorization.py`
+- `SupportContext.verified_customer_ids` and its per-turn Redis hydration
+- Related tests and evaluation cases (order routing cases in `evaluation/routing_cases.json`, verification tests/harness)
+
+Before deleting, tag the repo (`git tag v1-with-orders`) so the feature can be restored later. Keep the generic tool-guardrail framework; it now protects `create_support_ticket`.
 
 ---
 
-### 7.4 Escalation Agent
+## 8. Tool Security Model
 
-Handles:
-- Explicit human requests
-- Unresolved questions
-- Low-confidence situations
-- Sensitive cases
-- Actions requiring human approval
-
-**Flow:**
-1. Generate structured summary of the conversation
-2. Save conversation
-3. Create support ticket / queue item
-4. Mark session as `ESCALATED`
-5. Send notification to human support team (Email + Slack) with ticket details and conversation summary
-6. Inform the customer with this message (in the user's language):
-
-> “Aapki request human support team ko forward kar di gayi hai. Hamari team jald aapse email/WhatsApp par contact karegi.”
-
-**Important:**  
-There is **no live human takeover** inside the chat widget in this MVP.  
-Human agents will contact the user **outside the chat** via Email or WhatsApp.
-
----
-
-## 8. Action Security Model (Very Important)
-
-The LLM must **never** directly control sensitive business operations.
-
-Correct flow:
+The LLM only **requests** actions. Backend code decides.
 
 ```text
-LLM → Tool Request → Tool Guardrail → Authorization Check → 
-Business Rule Validation → Optional Human Approval → Actual API/DB operation
+LLM → Tool request → Tool guardrail (validation, abuse limits)
+    → Service (DB transaction) → Side effects after commit (email/Slack)
 ```
 
-**Example:**
-
-```text
-User: Cancel my order
-      ↓
-Action Agent calls cancel_order(order_id)
-      ↓
-Authorization: Does this order belong to the customer?
-      ↓
-Business Rule: Is cancellation allowed at this stage?
-      ↓
-Human approval required? → Yes/No
-      ↓
-Execute only if all checks pass
-```
+In v2.0 the only side-effecting tool is `create_support_ticket`. Rules:
+- Never trust any tool argument: validate, normalize, and bound it.
+- The LLM never chooses email recipients other than the customer's own address, and never writes email bodies. Customer-facing email text comes from fixed templates (17.2). This prevents prompt-injection from turning the system into a spam relay.
+- Tool results returned to the LLM are short structured strings (`TICKET_CREATED: …`, `TICKET_INVALID_EMAIL`, `TICKET_ALREADY_EXISTS: …`, `TICKET_RATE_LIMITED`), never raw exceptions.
 
 ---
 
-## 9. Guardrails Architecture
+## 9. Guardrails
 
-Use the Agents SDK guardrails at the correct boundaries:
+Already built (Phases 4, 14). Kept unchanged except where noted.
 
-- **Input Guardrails** → Run at the start of the workflow
-- **Output Guardrails** → Run on the final agent output
-- **Tool Guardrails** → Run around each function-tool invocation
+- **Input guardrails** (before Triage): prompt injection, abuse, length, unsupported requests (incl. file attachments).
+- **Output guardrails** (final output): safety, language consistency, policy compliance, leakage of tracebacks/keys/DB URLs/system prompts.
+- **Tool guardrails:** around `create_support_ticket` (section 7.3).
 
-### Input Guardrail checks:
-- Prompt injection attempts
-- Abuse / malicious content
-- Excessive input length
-- Unsupported requests
+### 9.1 Input limits (enforced in the WebSocket handler before any LLM call)
 
-### Output Guardrail checks:
-- Safety
-- Language consistency
-- Policy compliance
-- Accidental leakage of sensitive information
+| Parameter | Limit | On exceed |
+|---|---|---|
+| Single message | 2,000 characters | Friendly error |
+| Frame payload | 8 KB | Frame rejected |
+| Messages per conversation | 200 | Auto-close with a message suggesting a new conversation |
+| History sent to LLM | 50 most recent messages | FIFO truncation |
+| Attachments | Not supported | Rejected with explanation |
 
-### Tool Guardrail checks:
-- Authorization
-- Business rule validation
-- Input validation for every sensitive tool
+v2.0 requires **an automated test for each row** of this table. v1.0 lists them but never verified them.
 
-### 9.1 Input Length / Size Limits
+### 9.2 Streaming + output guardrail
 
-| Parameter | Limit | Action on Exceed |
-|-----------|-------|------------------|
-| Single message length | 2,000 characters | Reject with friendly error |
-| Message payload size | 8 KB | WebSocket frame rejected |
-| Messages per conversation | 200 | Auto-close with summary, suggest new conversation |
-| Conversation history sent to LLM | 50 most recent messages | Older messages truncated (FIFO) |
-| File attachments | Not supported in MVP | Rejected with explanation |
-
-Limits are enforced at the WebSocket handler layer before any LLM processing.
-
-### 9.2 Streaming Response and Output Guardrail Interaction
-
-**Strategy: Post-completion guardrail with buffered streaming.**
-
-The LLM response is streamed from the model, and `response_delta` events are sent to the frontend in real-time for UX responsiveness.
-
-The output guardrail runs on the **complete accumulated response** after the final delta is received (i.e., when the SDK's `Runner.run()` completes).
-
-**If the output guardrail passes:** A `response_completed` event is sent. No further action needed — the user has already seen the streamed content.
-
-**If the output guardrail fails (blocks the response):**
-1. A `response_retracted` event is sent to the frontend:
-   ```json
-   {
-     "type": "response_retracted",
-     "reason": "safety",
-     "replacement": "I'm sorry, I'm unable to provide that information. Can I help you with something else?"
-   }
-   ```
-2. The frontend replaces the streamed message content with the `replacement` text.
-3. The blocked response is logged server-side with `trace_id` and guardrail violation details, but NOT stored in the conversation history. The replacement message is stored instead.
-
-**Why post-completion (not mid-stream):** Running guardrails on partial text produces unreliable results (incomplete sentences may false-positive). Post-completion is simpler, more accurate, and acceptable for MVP because the guardrail checks (safety, PII, policy) rarely trigger on well-prompted agents. The risk window (unsafe content visible during streaming before retraction) is mitigated by strong agent system prompts and input guardrails that filter malicious triggers upstream.
-
-**Frontend implementation:** The frontend must track the current streaming message ID. On receiving `response_retracted`, it replaces the content of that message in the UI. The `MessageList` component must support content replacement for the most recent assistant message.
+Post-completion check; on block, send `response_retracted {reason, replacement}`, persist only the replacement. Already built (Phase 14).
 
 ---
 
 ## 10. Multilingual Strategy
 
-No separate translation agent is required.
-
-**Rule for every customer-facing agent:**
-
-> Always respond in the same language the user wrote in, unless the user explicitly requests another language.
-
-**Important Implementation Note:**  
-This instruction must be repeated in **every specialist agent’s** system prompt (Triage, RAG, Action, Escalation).  
-When a handoff happens, the new agent’s instructions become active. Relying only on the Triage Agent’s instruction is not enough.
-
-Use multilingual embeddings so that:
-- Knowledge base can be primarily in English (or business source language)
-- Users can ask in Urdu, Roman Urdu, Arabic, Spanish, French, etc.
-- Correct documents are still retrieved (cross-lingual retrieval)
-
-Recommended embedding model: `gemini-embedding-001` (or current equivalent)
+- No translation agent. Every agent carries the multilingual rule (7.4).
+- Cross-lingual retrieval via `gemini-embedding-001`: the KB can be in English (or the client's language) while customers ask in any language.
+- Supported/tested languages at minimum: English, Urdu, Roman Urdu, Arabic, Spanish, French, Hindi.
+- **Staff language:** AI summaries for the dashboard are written in `STAFF_LANGUAGE` (default `en`). The original customer transcript is always shown unmodified.
+- **RTL in the widget** (new):
+  - Each message bubble and the input use `dir="auto"` so Urdu/Arabic render right-to-left and English left-to-right, even mixed in one conversation.
+  - Load **Noto Nastaliq Urdu** and **Noto Naskh Arabic** web fonts via `unicode-range` so they download only when needed.
+  - The widget chrome (header, buttons) follows `document.dir`, set from the widget's default language setting.
 
 ---
 
 ## 11. Session Architecture
 
-Every widget conversation receives a secure session.
+Already built (Phase 5). Summary:
 
-**Conversation States:**
+- Conversation states: `ACTIVE`, `WAITING_FOR_USER`, `WAITING_FOR_HUMAN`, `ESCALATED`, `RESOLVED`, `CLOSED`.
+  - In v2.0, when staff mark a ticket `RESOLVED`/`CLOSED` in the dashboard, the linked conversation moves to `RESOLVED`/`CLOSED` too (if it is not already closed).
+- Postgres = source of truth; Redis = cache with sliding TTL; in-memory LRU fallback if Redis is down.
+- Expiry: anonymous 24h inactivity / 30 days max lifetime; cleanup task every 6h.
+- The widget keeps the session token in the iframe's `localStorage`, so the conversation survives page navigation and reloads on the client's site. Browsers partition iframe storage per top-level site, which is the desired behavior here.
+
+### 11.1 Data models (v2.0)
+
+Existing: `Conversation`, `Message`, `Ticket`, `KnowledgeDocument`. All tables keep `tenant_id`.
+
+**Ticket (changed):**
+| Column | Type | Notes |
+|---|---|---|
+| id | UUID | PK |
+| number | int, unique | Sequence; displayed as `T-000142` |
+| conversation_id | FK | |
+| status | enum | `OPEN`, `ASSIGNED`, `IN_PROGRESS`, `RESOLVED`, `CLOSED` |
+| priority | enum | `low`, `normal`, `high`, `urgent` |
+| customer_email | text | **New.** Required |
+| customer_name | text, nullable | **New** |
+| customer_language | text | **New** |
+| issue_description | text | **New.** Customer's own words |
+| summary | text | Staff-language summary |
+| reason | text | Escalation reason category |
+| assigned_to | FK staff_users, nullable | Was free text |
+| customer_email_status | enum | **New.** `PENDING`/`SENT`/`FAILED` |
+| team_notification_status | enum | Rename of v1 `notification_status` |
+| notification_retry_count | int | Existing |
+| created_at, updated_at, resolved_at | timestamps | |
+| tenant_id | text | |
+
+`customer_reference` (v1) is migrated into `customer_email` where it holds an email, then dropped (destructive migration, documented).
+
+**New tables:**
+
 ```text
-ACTIVE
-WAITING_FOR_USER
-WAITING_FOR_HUMAN
-ESCALATED
-RESOLVED
-CLOSED
+staff_users       id, email (unique), name, password_hash, role (admin|agent),
+                  is_active, last_login_at, created_at, tenant_id
+
+ticket_notes      id, ticket_id, author_id, body, created_at, tenant_id
+                  (internal only; never sent to the customer)
+
+ticket_events     id, ticket_id, actor_id (nullable = system), event_type
+                  (created|status_changed|assigned|priority_changed|note_added|
+                  email_sent|email_failed), old_value, new_value, created_at, tenant_id
+                  → this is the audit log; RETENTION_AUDIT_DAYS applies
+
+widget_settings   single row per tenant: business_name, primary_color, text_color,
+                  logo_url, position (bottom-right|bottom-left), greeting,
+                  quick_questions (JSON array, max 4), default_language,
+                  allowed_embed_origins (JSON array), show_powered_by (bool),
+                  updated_at, updated_by
+
+message_feedback  id, message_id (unique), rating (up|down), comment (nullable,
+                  ≤ 500 chars), created_at, tenant_id
+
+llm_usage_daily   date, provider, model, requests, failovers_in, input_tokens,
+                  output_tokens, primary key (date, provider, model, tenant_id)
+
+password_reset_tokens  id, staff_user_id, token_hash, expires_at, used_at
 ```
 
-**Recommended Data Models:**
-
-**Conversation**
-- id
-- session_id
-- customer_id (nullable)
-- status
-- detected_language
-- created_at
-- updated_at
-- escalated_at
-
-**Message**
-- id
-- conversation_id
-- role
-- content
-- agent
-- created_at
-- metadata
-
-### 11.1 Session Expiry & Cleanup
-
-| Session Type | Inactivity Expiry | Max Lifetime |
-|--------------|-------------------|--------------|
-| Anonymous | 24 hours | 30 days |
-| Authenticated | 7 days | 30 days |
-
-- Redis TTL is set on every interaction (sliding expiry).
-- Expired sessions: conversation state is retained in PostgreSQL (for audit), Redis keys are evicted automatically via TTL.
-- A background cleanup task runs every 6 hours to mark stale `ACTIVE` conversations as `CLOSED` if last interaction exceeds the inactivity threshold.
-- Cleanup is implemented as a FastAPI background task using `asyncio.create_task` on startup.
-
-### 11.2 Redis Failure / Fallback
-
-If Redis is unavailable, the system degrades gracefully:
-
-| Component | Fallback Behavior |
-|-----------|-------------------|
-| Sessions | Fall back to in-memory dictionary (LRU, max 1000 entries). Data is non-durable — acceptable for short outages. |
-| Rate limiting | Falls back to in-memory sliding window per-process. Limits are approximate in multi-process deployments during outage. |
-| Caching | Disabled; requests go directly to source. |
-
-- Health check endpoint reports `redis: degraded`.
-- System logs a WARNING on every Redis connection failure.
-- Auto-reconnect attempts every 5 seconds.
-- Once Redis recovers, new sessions use Redis; in-memory sessions drain naturally.
+**KnowledgeDocument (changed):** add `title`, `category`, `language`, `content` (text), `source_type` (`file`|`upload`|`editor`), `original_filename`, `updated_by`. See 19.3.
 
 ---
 
 ## 12. WebSocket Architecture
 
-**Backend Events (stable protocol for frontend):**
+Already built (Phases 6, 14, 15). Stable event protocol:
 
 ```text
-connected
-message_received
-agent_started
-agent_handoff
-tool_started
-tool_completed
-response_delta
-response_completed
-escalation
-error
+connected · message_received · agent_started · agent_handoff · tool_started ·
+tool_completed · response_delta · response_completed · response_retracted ·
+message_queued · request_cancelled · escalation · error
 ```
 
-Note: `response_retracted` is also part of the protocol — see Section 9.2 for details.
+- `response_completed` and `escalation` events carry the persisted `message_id` (needed for 👍/👎 feedback) and, on escalation, `ticket_number`.
+- Heartbeat: ping every 30s, 10s pong window, close `1001` after 3 misses (built).
+- Client reconnect: immediate, then 1s/2s/4s/8s… max 30s, **max 10 attempts**, then show "Connection lost — tap to retry".
+- Reconnect restores state by reloading the conversation history from Postgres. v1.0's `last_message_id` replay is formally dropped: full reload already gives no lost and no duplicate messages.
+- Single active request per session, max 2 queued, `cancel_request` supported (built).
 
-Frontend should not need to understand internal agent implementation.
+### 12.1 Persistence ordering (bug fix, required)
 
-**Reliability requirements:**
-- Reconnect handling
-- Session restoration
-- Heartbeat
-- Duplicate message protection
-- Timeout handling
-
-### 12.1 WebSocket Authentication
-
-**Anonymous session flow:**
-1. Client makes initial HTTP handshake via `POST /api/sessions/create`.
-2. Server returns a signed session token (HMAC-SHA256): `{ session_id, token, expires_at }`.
-3. Client passes the token as a query parameter `?token=<value>` on WebSocket upgrade.
-4. Server validates HMAC signature and expiry before accepting the upgrade.
-
-**Authenticated sessions (for protected actions):**
-- Require a separate JWT bearer token passed via `Sec-WebSocket-Protocol` header.
-
-**Token expiry:**
-- Anonymous sessions: 24 hours.
-- Authenticated sessions: configurable.
-
-### 12.2 WebSocket Heartbeat Protocol
-
-**Server-side:**
-- Sends `ping` frame every 30 seconds.
-- Client must respond with `pong` within 10 seconds.
-- If 3 consecutive pongs are missed, server closes the connection with code `1001`.
-
-**Client-side reconnect:**
-- Immediate first attempt, then exponential backoff: 1s, 2s, 4s, 8s, max 30s.
-- Maximum 10 reconnection attempts.
-- On reconnect, client sends:
-
-```json
-{
-  "type": "session_restore",
-  "session_id": "<session_id>",
-  "last_message_id": "<last_message_id>"
-}
-```
-
-- Server replays missed messages from `last_message_id`.
-
-### 12.3 CORS & Origin Policy
-
-- Allowed origins configured via `ALLOWED_ORIGINS` env var (comma-separated list).
-- Default (development): `http://localhost:3000`.
-- Production: must be explicitly set to the client's website domain(s).
-- WebSocket upgrade requests are validated against the same origin list via the `Origin` header.
-
-**CORS headers:**
-- `Access-Control-Allow-Origin`: from allowed list, not `*`
-- `Access-Control-Allow-Methods`: `GET, POST, OPTIONS`
-- `Access-Control-Allow-Headers`: `Content-Type, Authorization`
-- `Access-Control-Max-Age`: `86400`
-
-Requests from non-allowed origins receive HTTP `403`.
-
-### 12.4 Concurrent Message Handling
-
-**Strategy: Server-side queuing with single-active-request per session.**
-
-Each session processes **one user message at a time**. If the server receives a new `user_message` while a prior message is still being processed (LLM call in-flight), the behavior is:
+v1.0 had a race: on fast-failing turns the client could receive `response_completed` before the turn was persisted, and one live run lost both messages. v2.0 ordering:
 
 ```text
-Message arrives while processing
-         ↓
-Server enqueues the new message
-         ↓
-Server sends acknowledgment:
-{ "type": "message_queued", "position": 1 }
-         ↓
-When current processing completes
-         ↓
-Server dequeues and processes the next message
+user_message received → persist user Message (commit) → send message_received
+→ run agents / stream deltas → persist assistant Message (commit)
+→ send response_completed (with message_id)
 ```
 
-**Queue limit:** Maximum 2 messages queued per session. If the queue is full, the server responds with `{ "type": "error", "code": "QUEUE_FULL", "message": "Please wait for the current response to complete." }`.
+Error paths follow the same rule: persist, then send the terminal event.
 
-**Cancellation:** The frontend MAY send a `{ "type": "cancel_request" }` message. On receipt, the server:
-1. Sets a cancellation flag on the in-flight processing task.
-2. The LLM call is NOT forcibly aborted (to avoid partial state corruption), but the response is discarded once complete.
-3. Server sends `{ "type": "request_cancelled" }` and processes the next queued message.
+### 12.2 Authentication
 
-**Frontend behavior:** The `ChatInput` component disables the send button and shows a "thinking" indicator while a response is streaming. The input field remains editable so the user can compose their next message, but submission is throttled — the frontend queues at most 1 pending message locally and displays a subtle "message queued" indicator.
+Anonymous signed token on upgrade (`?token=`), close `4401` on failure (built). `SESSION_SECRET` is mandatory in production.
 
-**Why not cancellation-first:** Forcibly aborting LLM calls mid-execution risks orphaned tool calls, partial state writes, or inconsistent conversation history. The queue-and-drain approach is safer for MVP.
+### 12.3 CORS & origin policy
+
+- `ALLOWED_ORIGINS` = the **widget host** (e.g. `https://chat.acme.com`) plus the dashboard host if different. **Not** the client's marketing site: the client's site only loads a script and an iframe from the widget host and never calls the API itself.
+- CORS headers: allow-origin from the list (never `*`), methods `GET, POST, PUT, PATCH, DELETE, OPTIONS`, headers `Content-Type, Authorization`, max-age 86400. Credentials allowed only for dashboard routes.
+- Non-allowed origins → 403; disallowed WS upgrades refused (built, `OriginPolicyMiddleware`).
 
 ---
 
 ## 13. Rate Limiting
 
-Apply rate limiting at the API layer:
+Built (Phase 8) unless marked new.
 
-- Per IP
-- Per session
-- Per customer (if authenticated)
+| Scope | Limit | Window |
+|---|---|---|
+| Per IP (HTTP) | 60 requests | 1 min |
+| Per session messages | 20 | 1 min |
+| Per session messages | 200 | 1 hour |
+| WebSocket connections per IP | 5 concurrent | — |
+| Global LLM calls | 100 | 1 min (raise per client plan) |
+| **Tickets per session** (new) | 2 | 24 h |
+| **Tickets per IP** (new) | 5 | 1 h |
+| **Tickets per customer email** (new) | 3 | 24 h |
+| **Staff login failures per email+IP** (new) | 5 | 15 min |
+| **Feedback per session** (new) | 1 per message | — |
 
-Protect:
-- Gemini / LLM quota
-- Server resources
-- Qdrant
-- Database
-- Abuse surface
-
-### 13.1 Rate Limiting Specifics
-
-| Scope | Limit | Window | Algorithm |
-|-------|-------|--------|----------|
-| Per IP | 60 requests | 1 minute | Sliding window (Redis) |
-| Per session | 20 messages | 1 minute | Token bucket |
-| Per session | 200 messages | 1 hour | Fixed window |
-| Per authenticated customer | 30 messages | 1 minute | Token bucket |
-| WebSocket connections per IP | 5 concurrent | — | Counter |
-| LLM calls (global) | 100 requests | 1 minute | Sliding window |
-
-**Response when rate-limited:**
-- HTTP: `429` with `Retry-After` header (seconds).
-- WebSocket: send `{ "type": "error", "code": "RATE_LIMITED", "retry_after": <seconds> }`.
-
-**Storage:** Redis with key pattern `ratelimit:{scope}:{identifier}:{window}`.
+- WS rejection: `{type:"error", code:"RATE_LIMITED", retry_after}`. HTTP: `429` + `Retry-After`.
+- **Redis-down fallback (new, required):** an in-memory per-process sliding window takes over and logs a WARNING. v1.0 assigned this to Phase 8 but it was never built.
+- The per-authenticated-customer scope from v1.0 is removed (there are no authenticated customers).
 
 ---
 
-## 14. Error Handling Principles
+## 14. Error Handling
 
-Never expose to the user:
-- Tracebacks
-- API keys
-- Database errors
-- Internal URLs
-- System prompts
+Never expose tracebacks, keys, DB errors, internal URLs, or prompts. Convert failures into safe, translated customer messages (built).
 
-Convert technical failures into safe customer-facing messages.
-
-**Example:**
-```text
-Internal: Qdrant connection timeout
-Customer: "I'm temporarily unable to access the support knowledge base. 
-Please try again or I can connect you with a support agent."
-```
-
-### 14.1 Retry & Timeout Strategy
+### 14.1 Timeouts & retries
 
 | Operation | Timeout | Retries | Backoff |
-|-----------|---------|---------|----------|
-| LLM API call | 30 seconds | 3 | Exponential (1s, 2s, 4s) + jitter |
-| Qdrant query | 5 seconds | 2 | Fixed 500ms |
-| PostgreSQL query | 10 seconds | 1 | None (fail fast) |
-| Redis operation | 2 seconds | 2 | Fixed 200ms |
-| External notification (Email/Slack) | 10 seconds | 3 | Exponential (2s, 4s, 8s) |
-| WebSocket message delivery | 5 seconds | 0 | None (client handles via reconnect) |
-
-**Rules:**
-- All retries use idempotency checks where applicable.
-- Non-retryable errors (4xx from LLM, auth failures) are never retried.
-- Circuit breaker wraps LLM calls (see Section 6.1.1).
+|---|---|---|---|
+| LLM call | 8–10 s to first token, 30 s total, per provider | 1 quick retry (timeout/5xx only), then **next provider** in the chain | 300 ms; no retry on 429 (fail over instantly) |
+| Qdrant query | 5 s | 2 | 500 ms |
+| Postgres query | 10 s | 0 (connection-level `pool_pre_ping`) | — |
+| Redis op | 2 s | 1 | 200 ms, then in-memory fallback |
+| Email (SMTP) / Slack | 10 s | 3 | 2 s / 4 s / 8 s, then reconciliation every 15 min (max 3 more) |
 
 ---
 
 ## 15. Observability
 
-Track at minimum:
+Built (Phase 8): `structlog` JSON logs with `trace_id` + `session_id`, `GET /metrics` (Prometheus), `GET /health` (`postgres`, `redis`, `qdrant`, `llm` → `ok|degraded|down`).
 
-**Operational:**
-- Total / Active / Resolved / Escalated conversations
-- Average response latency
-- LLM errors
-- Tool errors
-- RAG failures
-- Guardrail triggers
-- Rate-limit events
-- WebSocket disconnects
-
-**AI-specific:**
-- Handoff rate
-- Tool-call rate
-- RAG retrieval success rate
-- RAG abstention rate
-- Human escalation rate
-
-Use application-level structured logging with trace correlation IDs (see Section 6.1.2 and 15.1) + Prometheus metrics. OpenAI SDK tracing is disabled as Gemini uses the Chat Completions compatibility layer (see Section 6.1).
-
-### 15.1 Observability Implementation
-
-This section specifies the application-level observability stack that replaces OpenAI SDK tracing.
-
-**Structured logging:**
-- Library: `structlog` with JSON formatter in production, console renderer in development.
-- Every log entry includes: `trace_id`, `session_id`, `timestamp`, `level`, `event`, `agent_name` (when applicable).
-
-**Metrics:**
-- Expose Prometheus-compatible metrics at `GET /metrics`.
-- Key metrics:
-
-| Metric | Type | Labels |
-|--------|------|--------|
-| `conversations_total` | counter | `status` |
-| `message_latency_seconds` | histogram | `agent` |
-| `llm_requests_total` | counter | `model`, `status` |
-| `llm_request_duration_seconds` | histogram | — |
-| `guardrail_triggers_total` | counter | `type`, `rule` |
-| `rag_retrieval_score` | histogram | — |
-| `escalations_total` | counter | `reason` |
-| `websocket_connections_active` | gauge | — |
-| `rate_limit_hits_total` | counter | `scope` |
-
-**Trace correlation:**
-- Every inbound WebSocket message generates a `trace_id` (UUID4).
-- This ID is passed to all service methods, agent invocations, tool calls, and DB queries.
-- Logged with every structured log entry.
-- Returned to frontend in message metadata for end-to-end correlation.
-
-**Health endpoint** (`GET /health`):
-
-```json
-{
-  "status": "ok",
-  "version": "1.0.0",
-  "uptime": 86400,
-  "dependencies": {
-    "postgres": "ok",
-    "redis": "ok",
-    "qdrant": "ok",
-    "llm": "ok"
-  }
-}
-```
-
-Per-dependency status values: `ok` | `degraded` | `down`.
+v2.0 additions:
+- Log field `agent_name` on agent/tool log lines.
+- Metrics: `tickets_created_total{priority}`, `emails_sent_total{kind,status}` (kind = customer|team), `feedback_total{rating}`, `staff_logins_total{result}`, `llm_requests_total{provider,model,status}`, `llm_failover_total{from,to,reason}`.
+- **Token usage:** after each model call, read usage and upsert into `llm_usage_daily` **per provider + model**. Shown in the dashboard (18.6) so the operator knows each client's LLM cost and how much traffic fell back to free providers.
 
 ---
 
 ## 16. Privacy & Data Retention
 
-- Do not blindly log full conversations
-- Mask / redact sensitive fields (email, phone, payment info)
-- Define clear retention policy (configurable per client)
-- Support data deletion requests
+Built (Phase 8), adjusted:
 
-### 16.1 Data Retention Policy Defaults
+| Data | Retention | Action |
+|---|---|---|
+| Messages | `RETENTION_MESSAGES_DAYS` (90) | Soft delete: content nulled, metadata kept |
+| Tickets | `RETENTION_TICKETS_DAYS` (365) | Hard delete (incl. notes; events anonymized) |
+| Audit (`ticket_events`) | `RETENTION_AUDIT_DAYS` (365) | Hard delete |
+| Redis | TTL | Auto-expire |
 
-| Data Type | Retention Period | Action at Boundary |
-|-----------|-----------------|--------------------|
-| Conversation messages | 90 days | Soft-deleted (`is_deleted=true`, content nullified, metadata retained for analytics) |
-| Support tickets | 1 year | Archived then hard-deleted |
-| Session data (Redis) | Per TTL (see Section 11.1) | Auto-expires via Redis TTL |
-| Audit logs | 1 year | Hard-deleted |
-
-**PII handling:**
-- PII fields (email, phone, name in messages) are redacted at retention boundary using a regex-based scrubber.
-
-**Data deletion requests:**
-- Process within 72 hours.
-- Deletes all conversation content, nullifies PII in tickets, removes embeddings containing customer data from Qdrant.
-
-**Configuration:** Retention periods are environment variables:
-- `RETENTION_MESSAGES_DAYS=90`
-- `RETENTION_TICKETS_DAYS=365`
-- `RETENTION_AUDIT_DAYS=365`
+- Logs mask emails/phones/payment data (built).
+- **Customer emails:** stored in `tickets.customer_email` (needed to contact the customer). In `messages.content` they are masked (existing `mask_emails`). Staff see the email on the ticket, not in the transcript.
+- **Data deletion** (`POST /api/admin/data-deletion`, built) also nulls `customer_email`/`customer_name`/`issue_description` on the session's tickets. Also exposed in the dashboard (admin only): ticket → "Delete customer data".
+- Qdrant holds only KB content, never customer data.
+- The widget shows a one-line privacy notice with a link to the client's privacy policy (`privacy_url` in widget settings).
 
 ---
 
-## 17. Human Support Queue (Minimum MVP)
+## 17. Email & Notifications
 
-```text
-Escalation → Support Ticket Created → Notification (Email + Slack) → Human Agent contacts user via Email / WhatsApp
-```
+### 17.1 Transport
 
-### What happens on Escalation:
+- SMTP via env vars. Default provider **Brevo**:
+  - `SMTP_HOST=smtp-relay.brevo.com`, `SMTP_PORT=587` (STARTTLS)
+  - `SMTP_USER` = Brevo SMTP login, `SMTP_PASSWORD` = Brevo SMTP key
+- `EMAIL_FROM_ADDRESS` (e.g. `support@acme.com`) must be a **verified sender** in Brevo. For inbox placement, authenticate the client's domain (SPF + DKIM + DMARC DNS records) during onboarding (24.2).
+- `EMAIL_FROM_NAME` (e.g. "Acme Support"), `SUPPORT_REPLY_TO` (client's real support inbox).
+- Sending happens in a background task after DB commit. Never block a WebSocket turn on SMTP.
 
-1. AI generates a structured summary
-2. A support ticket is created in the database
-3. Session status is marked as `ESCALATED`
-4. Human support team receives notification via:
-   - Email
-   - Slack (recommended)
-5. Customer sees this message in the chat (in their language):
+### 17.2 Customer confirmation email
 
-> “Aapki request human support team ko forward kar di gayi hai. Hamari team jald aapse email/WhatsApp par contact karegi.”
+- Sent to `customer_email` in `customer_language`.
+- **Fixed templates, not LLM-written:** `backend/notifications/templates/customer_ticket_confirmation/{lang}.json` with `subject`, `body_text`, `body_html` placeholders. Ship `en`, `ur`, `ur-Latn`, `ar`, `es`, `fr`, `hi`; anything else falls back to `en`.
+- Content: business name, ticket number, the customer's issue (HTML-escaped, truncated to 500 chars), "Our team will reply to this email", and a line saying "If you did not request this, you can ignore this email."
+- `Reply-To: SUPPORT_REPLY_TO`, so a customer's reply lands in the client's inbox.
+- Arabic and Urdu templates set `dir="rtl"` in the HTML.
 
-6. Human agent then contacts the user **outside the chat widget** (via Email or WhatsApp)
+### 17.3 Team notification
 
-### Ticket fields:
-- ticket_id
-- conversation_id
-- priority
-- reason
-- summary
-- customer_reference (email / phone if available)
-- status (`OPEN`, `ASSIGNED`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`)
-- created_at
-- assigned_to
+- Email to `ESCALATION_EMAIL_TO` (comma-separated allowed) and Slack Block Kit to `SLACK_WEBHOOK_URL` (optional).
+- Contains: ticket number, priority, customer language, staff summary, customer email, **dashboard link**.
+- Failure handling: per-channel status on the ticket; reconciliation every 15 min (built).
 
-### Notes:
-- There is **no live human chat takeover** inside the widget in this MVP.
-- A full enterprise support dashboard is **out of scope** for v1.
-- Basic ticket listing (for internal use) can be added later if needed.
+### 17.4 Staff emails
 
-### 17.1 Escalation Notification Implementation
-
-**Email:**
-- Send via SMTP (configurable via environment variables: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `ESCALATION_EMAIL_TO`).
-- Template includes: `ticket_id`, priority, reason, summary, `customer_reference`, conversation link.
-- Sent asynchronously (fire-and-forget with retry per Section 14.1).
-
-**Slack:**
-- Send via Slack Incoming Webhook (`SLACK_WEBHOOK_URL` env var).
-- Payload: structured message block with `ticket_id`, priority, reason, summary, `customer_reference`.
-- Format as Slack Block Kit message.
-
-**Failure handling:**
-- If notification delivery fails after all retries, log ERROR with full context and set ticket field `notification_status = "FAILED"`.
-- Do NOT block escalation flow — the ticket is still created and visible in the database.
-- A periodic reconciliation task (every 15 minutes) retries failed notifications up to 3 additional times.
+- Password reset and "you've been invited" emails reuse the same transport and templates directory (`staff_*`).
 
 ---
 
-## 18. Knowledge Base & RAG Quality
+## 18. Support Dashboard
 
-**Pipeline:**
+Route `/dashboard` in the Next.js app. Responsive (usable on a phone). Talks to `/api/staff/*` through the Next.js rewrite (4.3).
+
+### 18.1 Pages
+
+| Page | Contents | Role |
+|---|---|---|
+| **Login** / Forgot password | Email + password | — |
+| **Overview** (home) | Today's open tickets, new tickets (24h), conversations (24h), AI-resolved rate, quick links, **AI model status strip** (each provider in the chain: ok / cooling / down, which one is serving now) | all |
+| **Tickets** | Table: number, status, priority, customer email, language, summary (truncated), assignee, created. Filters: status, priority, language, assignee ("mine"), date range. Search: number, email, text. Sort. Pagination. Auto-refresh every 20s | all |
+| **Ticket detail** | Header (number, status, priority, assignee controls); customer card (email + copy, name, language, "Open in email" `mailto:` link prefilled with subject `Re: [T-000142] …`); staff summary; customer's issue (original language); full conversation transcript with agent labels and timestamps; internal notes (add/list); event timeline; email delivery status with a "Resend confirmation" button | all (delete customer data: admin) |
+| **Conversations** | All chats (not only escalated): date, language, message count, status, escalated?, 👎 count. Detail = transcript + link to ticket if any | all |
+| **Knowledge Base** | Document list (title, category, language, chunks, last ingested, source); upload (`.md .txt .pdf .docx`, ≤ 5 MB); in-browser editor (title, category, language, markdown content); FAQ quick-add (question + answer → document); delete; "Sync knowledge base" button (incremental re-ingest) with last-run result; "Test a question" box that shows the top retrieved chunks and scores | admin |
+| **Widget Settings** | Business name, logo upload, primary color, position, greeting, up to 4 quick questions, default language, privacy URL, allowed websites (embed origins), live preview of the widget, and **Install** tab with the copy-paste snippet + links to platform guides | admin |
+| **Analytics** | Date-range charts: conversations/day, tickets/day, AI-resolved % (conversations without a ticket), escalation %, language breakdown, 👍/👎 ratio, **Unanswered questions** (latest messages where `rag_abstained` = true, grouped by similar text, each with "Add to knowledge base" shortcut), LLM requests/tokens/day **per provider** with estimated cost, **fallback rate** (% of answers served by a non-primary model) | admin (agents see a reduced version) |
+| **Team** | List staff, invite (email), change role, deactivate | admin |
+| **Account** | Change own name/password | all |
+
+### 18.2 Staff API (FastAPI, all require staff JWT; `admin` where noted)
+
 ```text
-Business Documents → Loader → Cleaning → Chunking → 
-Metadata → Multilingual Embedding → Qdrant
+POST   /api/staff/auth/login                 POST /api/staff/auth/logout
+GET    /api/staff/auth/me
+POST   /api/staff/auth/password-reset/request
+POST   /api/staff/auth/password-reset/confirm
+PATCH  /api/staff/auth/me                    (name, password change)
+
+GET    /api/staff/tickets?status=&priority=&language=&assignee=&q=&from=&to=&page=&page_size=
+GET    /api/staff/tickets/{id}               (ticket + transcript + notes + events)
+PATCH  /api/staff/tickets/{id}               (status, priority, assigned_to)
+POST   /api/staff/tickets/{id}/notes
+POST   /api/staff/tickets/{id}/resend-confirmation
+DELETE /api/staff/tickets/{id}/customer-data            [admin]
+
+GET    /api/staff/conversations?...          GET /api/staff/conversations/{id}
+
+GET    /api/staff/analytics/summary?from=&to=
+GET    /api/staff/analytics/timeseries?metric=&from=&to=
+GET    /api/staff/analytics/unanswered?from=&to=&limit=
+GET    /api/staff/analytics/usage?from=&to=               [admin]
+GET    /api/staff/llm/status                 (provider chain: name, model, tier, state, requests today; never keys)
+
+GET    /api/staff/knowledge-base/documents                [admin]
+POST   /api/staff/knowledge-base/documents   (multipart upload or JSON editor body) [admin]
+GET    /api/staff/knowledge-base/documents/{id}           [admin]
+PUT    /api/staff/knowledge-base/documents/{id}           [admin]
+DELETE /api/staff/knowledge-base/documents/{id}           [admin]
+POST   /api/staff/knowledge-base/sync        (incremental re-ingest; 409 if locked) [admin]
+POST   /api/staff/knowledge-base/test-query               [admin]
+
+GET    /api/staff/widget-settings            PUT /api/staff/widget-settings   [admin]
+POST   /api/staff/widget-settings/logo       (image ≤ 500 KB, png/jpg/svg-sanitized/webp) [admin]
+
+GET    /api/staff/users  POST /api/staff/users  PATCH /api/staff/users/{id}   [admin]
 ```
 
-**Metadata should include:**
-- document_id, source, title, category, product, language, version, created_at, updated_at
+Rules:
+- Every query filters by `tenant_id` (defence in depth).
+- Pagination default 25, max 100.
+- Responses never include `password_hash`, tokens, or internal error text.
+- **The v1.0 `GET /tickets` read-only API is removed or moved behind staff auth.** An unauthenticated ticket list would expose customer emails.
 
-**RAG must be evaluated for:**
-- Retrieval quality
-- Groundedness
-- Relevance
-- Abstention behavior
-- Multilingual retrieval accuracy
+### 18.3 Public API (no staff auth)
 
-Create a fixed evaluation dataset before calling the system production-ready.
+```text
+POST /api/sessions/create                      (built)
+GET  /api/widget/config                        (public, non-secret widget settings; cached 60 s)
+POST /api/messages/{message_id}/feedback       (requires the session token; message must belong to the session)
+```
 
-### 18.1 RAG Chunking Strategy
+### 18.4 Real-time
 
-**Chunking method:** Recursive character text splitter.
+Dashboard lists poll every 20 s (simple and reliable). No dashboard WebSocket in v2.0.
 
-| Parameter | Value |
-|-----------|-------|
-| Chunk size | 512 tokens (measured by tiktoken `cl100k_base` tokenizer) |
-| Chunk overlap | 64 tokens |
-| Separators (priority order) | `\n\n`, `\n`, `. `, ` ` |
+### 18.5 Dashboard security
 
-**Metadata preserved per chunk:**
-- `document_id`, `chunk_index`, `total_chunks`, `source`, `title`, `category`, `language`
+- Staff JWT in an httpOnly cookie; CSRF protection via SameSite=Lax plus a required custom header (`X-Requested-With: dashboard`) on state-changing requests.
+- `frame-ancestors 'none'`, `noindex`.
+- Role checks on the server for every endpoint (never rely on hiding buttons).
+- Logo uploads: re-encode raster images; sanitize SVG or reject it.
 
-**Qdrant collection configuration:**
+### 18.6 Analytics definitions
+
+- **AI-resolved %** = conversations in range with ≥ 1 assistant message and no ticket ÷ conversations in range.
+- **Escalation %** = conversations with a ticket ÷ conversations.
+- **Unanswered** = assistant messages with `metadata.rag_abstained = true`, paired with the preceding user message.
+- **Estimated cost** = tokens × per-model price from `LLM_PRICE_INPUT_PER_1M` / `LLM_PRICE_OUTPUT_PER_1M` env vars (operator-set, since prices change).
+- All computed with SQL aggregates on Postgres; no separate analytics stack.
+
+---
+
+## 19. Knowledge Base & RAG
+
+### 19.1 Pipeline (built)
+
+```text
+Document → clean → chunk → metadata → gemini-embedding-001 → Qdrant
+```
+
+### 19.2 Actual parameters (authoritative; v1.0 §18.1 numbers were wrong or superseded)
 
 | Setting | Value |
-|---------|-------|
-| Collection name | `knowledge_base` |
-| Vector size | 768 (gemini-embedding-001 output dimension) |
-| Distance metric | `Cosine` |
-| HNSW index | `m=16`, `ef_construct=100` |
+|---|---|
+| Chunking | Paragraph splitter on `\n\n` + hard-slice fallback |
+| Chunk size / overlap | 800 / 100 **characters** |
+| Metadata | `document_id`, `chunk_index`, `source`, `title`, `category`, `language`, `product`, `version`, `created_at`, `updated_at`, `tenant_id` |
+| Collection | `{tenant_id}_knowledge_base` |
+| Vector size | 3072 |
+| Distance | Cosine |
+| HNSW | m=16, ef_construct=100 |
+| Top-k | 5 |
+| Score threshold | 0.6 (re-validate per client with the eval set; the dashboard "Test a question" tool helps) |
 
-**Retrieval parameters:**
-- Top-k: 5
-- Score threshold: 0.70 (chunks below this cosine similarity are discarded)
+Every Qdrant query also passes a `tenant_id` payload filter (defence in depth).
 
-### 18.2 Knowledge Base Update & Re-ingestion
+### 19.3 Knowledge base storage (changed)
 
-**Trigger:** Re-ingestion is **manually triggered** via a CLI command or admin API endpoint. There is no automatic file-watching in the MVP.
+- Railway containers have ephemeral filesystems, so documents edited in the dashboard **must live in Postgres** (`knowledge_documents.content`), not on disk.
+- Ingestion reads documents from Postgres. The repo's `knowledge_base/` folder becomes a **seed**: `python -m backend.rag.ingestion --seed-from knowledge_base/` imports files into Postgres (upsert by path/checksum), then ingests.
+- Uploads: `.md`/`.txt` stored as-is; `.pdf` via `pypdf`, `.docx` via `python-docx`, converted to text and stored. Original file not kept. Max 5 MB; reject encrypted or image-only PDFs with a clear message.
+- Saving, uploading, or deleting a document marks it dirty. "Sync knowledge base" (or an automatic incremental sync 30 s after the last change, debounced) re-ingests only changed documents. Built logic: SHA-256 checksum, Redis `reingest_lock:{tenant_id}`, per-document atomic chunk replacement.
 
-```bash
-# CLI command
-python -m backend.rag.ingestion --source knowledge_base/ --mode incremental
+### 19.4 Starter KB template for every new client
 
-# Admin API (protected, requires admin auth)
-POST /api/admin/knowledge-base/reingest
-{ "mode": "incremental", "source": "knowledge_base/" }
+Ship `knowledge_base/_template/` with fill-in-the-blank documents the client completes during onboarding:
+`about-us.md`, `contact.md`, `shipping-and-delivery-times.md`, `order-tracking.md` (courier name + tracking URL), `returns.md`, `exchanges.md`, `refunds.md`, `payment-methods.md`, `warranty.md`, `faq.md`, `products-overview.md`.
+
+### 19.5 Evaluation
+
+Keep `evaluation/rag_cases.json` (built). Per client, add 10–20 cases from their real KB before go-live and run `python -m evaluation.run_rag_eval`. Targets: retrieval ≥ 90%, abstention 100%, groundedness ≥ 95%.
+
+---
+
+## 20. Widget Productization
+
+### 20.1 Embed snippet
+
+```html
+<script src="https://chat.acme.com/widget-loader.js" async></script>
 ```
 
-**Modes:**
+- No API key in the snippet (single-tenant: the host *is* the client).
+- Optional overrides: `data-position="bottom-left"`, `data-open="true"` (auto-open), `data-language="ur"`.
+- The loader is a single vanilla-JS file, **< 10 KB gzipped**, no dependencies, `async`-safe, idempotent (loading it twice creates one widget), and never throws into the host page (all errors caught and logged to `console.debug`).
+- Optional SPA helper: `window.SupportChat.open()` / `.close()` / `.toggle()` (built).
 
-| Mode | Behavior | When to use |
-|------|----------|-------------|
-| `full` | Deletes all existing chunks for the tenant, re-embeds and re-indexes all documents. | Major content restructuring, initial setup, or recovery from corruption. |
-| `incremental` | Compares document checksums (SHA-256 of file content) against stored metadata. Only processes new or modified documents. Deletes chunks for removed documents. | Routine content updates (new FAQs, policy changes). |
+### 20.2 Configuration from the dashboard
 
-**Atomicity:** Chunk replacement for a single document is atomic — old chunks are deleted and new chunks are inserted within a single Qdrant batch operation. During re-indexing, the old chunks remain queryable until the new chunks are committed. There is **no downtime** — the knowledge base is always available.
+The loader and `/widget` fetch `GET /api/widget/config`: colors, logo, position, greeting, quick questions, default language, privacy URL. Changing settings in the dashboard updates every site within 60 s, with no code change by the client's developer.
 
-**Checksum tracking:** Each document's SHA-256 checksum is stored in PostgreSQL (`knowledge_document` table: `document_id`, `file_path`, `checksum`, `chunk_count`, `last_ingested_at`, `tenant_id`). The incremental mode queries this table to determine which documents have changed.
+### 20.3 Widget UX requirements
 
-**Concurrency protection:** A distributed lock (Redis key `reingest_lock:{tenant_id}`, TTL 30 minutes) prevents concurrent re-ingestion runs. If a lock is held, the new request is rejected with a clear error message.
+- Launcher bubble with unread badge (count of assistant messages received while closed).
+- Header: logo, business name, "Typically replies instantly", close/minimize.
+- Greeting + quick-question chips (hidden after the first message).
+- Streaming text with a typing indicator; markdown rendering limited to bold, italics, lists, and links (links open in a new tab with `rel="noopener noreferrer"`).
+- 👍/👎 under each completed assistant message; 👎 optionally opens a one-line "What went wrong?" box.
+- Escalation state: a distinct card showing the ticket number and "We'll email you at …".
+- Error states: connection lost (retry), rate limited (countdown), degraded LLM (translated message + a simple "Leave your email and issue" ticket form that works without any LLM, 6.1.1).
+- A provider switch mid-answer (`response_retracted`, reason `provider_switch`) clears the partial text and shows the typing indicator again, never an error.
+- RTL support (section 10). Light/dark follows `prefers-color-scheme` with brand color preserved.
+- Accessibility: keyboard reachable, focus trap while open, `aria-live="polite"` for new messages, labelled buttons, contrast ≥ 4.5:1 (warn in Widget Settings if the chosen color fails).
+- Responsive: ≥ 768px → 380×600 floating panel (shrinks to fit viewport height); < 768px → full screen. Respect iOS safe-area insets; the input stays visible when the mobile keyboard opens.
+- Performance: widget app JS ≤ 150 KB gzipped; nothing loads inside the iframe until the launcher is first opened (the loader renders the bubble itself).
+- Optional "Powered by <your brand>" footer, toggleable per client (`show_powered_by`).
 
-**Logging:** Each re-ingestion run logs: documents processed, documents skipped (unchanged), documents deleted, chunks created, total duration, and any errors. Logged at INFO level with `trace_id`.
+### 20.4 Install guides (shipped in `docs/install/`)
 
-**Post-ingestion validation (recommended):** After re-ingestion, run a quick smoke test: embed a known query and verify that expected documents appear in the top-k results. This is a manual step for MVP; automation is deferred.
+One short page each, with screenshots placeholders: `html.md`, `wordpress.md` (header/footer plugin or theme `footer.php`), `shopify.md` (theme.liquid before `</body>`), `wix.md` (Settings → Custom Code), `webflow.md` (Project Settings → Custom Code), `squarespace.md` (Code Injection), `nextjs-react.md` (`next/script` with `strategy="afterInteractive"`), `google-tag-manager.md`, plus `troubleshooting.md` (CSP `frame-src`/`script-src` additions, widget not showing, wrong origin).
 
----
+### 20.5 Test matrix
 
-## 19. Testing Strategy
-
-### Must Have Tests:
-- Unit tests (tools, auth, rate limiting, chunking, etc.)
-- Integration tests (FastAPI → Agent → Tool → DB)
-- Agent routing tests (FAQ → RAG, Order → Action, Human → Escalation)
-- Guardrail tests (prompt injection, unauthorized actions, etc.)
-- Multilingual tests (English, Urdu, Roman Urdu, Arabic, Spanish...)
-- RAG evaluation suite
-- Basic load testing (10 → 25 → 50 concurrent users)
-
----
-
-## 20. Production MVP Scope
-
-### MUST HAVE
-
-**AI**
-- Triage + RAG + Action + Escalation agents
-- Native handoffs
-- Function tools
-- Input / Output / Tool guardrails
-- Multilingual responses
-- RAG grounding + abstention
-- Session memory
-
-**Backend**
-- FastAPI + WebSocket
-- Persistent conversation state
-- Authorization for protected actions
-- Rate limiting
-- Retries / timeouts
-- Structured errors
-- Health checks
-
-**Data**
-- PostgreSQL
-- Qdrant
-- Redis (sessions + rate limiting)
-
-**Frontend**
-- Embeddable chat widget
-- Streaming responses
-- Reconnect handling
-- Error & escalation states
-- Mobile responsive
-
-**Security**
-- HTTPS / WSS
-- Secure secrets management
-- Tenant isolation (light)
-- Authorization
-- Input validation
-- Privacy-aware logging
-
-**Quality & Operations**
-- Unit + Integration + Agent + Guardrail + RAG tests
-- Basic load testing
-- Tracing + metrics + logging
-- Deployment + CI checks
+Widget verified on: Chrome, Safari (macOS + iOS), Firefox, Edge, Samsung Internet, Chrome Android; embedded in a plain HTML page, a WordPress site, and a Shopify dev store; with RTL (Urdu/Arabic) conversations.
 
 ---
 
-### OUT OF SCOPE (v1)
+## 21. Testing Strategy
 
-- Full Zendesk / CRM clone
-- Voice support
-- WhatsApp / SMS / Email channels
-- Complex multi-tenant billing
-- Kubernetes / microservices
-- Enterprise SSO
-- Custom model training
-- Advanced analytics platform
-- Multi-region infrastructure
+Keep all v1.0 suites (unit, integration, agents, guardrails, rag, load). v2.0 adds:
 
-### 20.1 Environment Variable Inventory
-
-All runtime configuration is provided via environment variables.
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `GEMINI_API_KEY` | Yes | — | Gemini API key |
-| `DATABASE_URL` | Yes | — | PostgreSQL connection string |
-| `REDIS_URL` | Yes | — | Redis connection string |
-| `QDRANT_URL` | Yes | — | Qdrant server URL |
-| `QDRANT_API_KEY` | No | — | Qdrant Cloud API key |
-| `SESSION_SECRET` | Yes | — | HMAC secret for session tokens (min 32 chars) |
-| `ALLOWED_ORIGINS` | Yes | `http://localhost:3000` | Comma-separated allowed CORS origins |
-| `SMTP_HOST` | No | — | SMTP server for escalation emails |
-| `SMTP_PORT` | No | `587` | SMTP port |
-| `SMTP_USER` | No | — | SMTP username |
-| `SMTP_PASSWORD` | No | — | SMTP password |
-| `ESCALATION_EMAIL_TO` | No | — | Recipient for escalation emails |
-| `SLACK_WEBHOOK_URL` | No | — | Slack webhook for escalation notifications |
-| `MODEL_NAME` | No | `gemini-2.0-flash` | LLM model identifier |
-| `FALLBACK_MODEL_NAME` | No | — | Secondary model endpoint (see 6.1.1) |
-| `LOG_LEVEL` | No | `INFO` | Logging level (DEBUG, INFO, WARNING, ERROR) |
-| `RETENTION_MESSAGES_DAYS` | No | `90` | Message retention period |
-| `RETENTION_TICKETS_DAYS` | No | `365` | Ticket retention period |
-| `RETENTION_AUDIT_DAYS` | No | `365` | Audit log retention period |
-| `RATE_LIMIT_ENABLED` | No | `true` | Enable/disable rate limiting |
-| `MAX_CONCURRENT_WS` | No | `1000` | Max concurrent WebSocket connections |
-| `ENVIRONMENT` | No | `development` | Runtime environment (development, staging, production) |
-
-### 20.2 Secrets Management
-
-- All secrets are provided via environment variables — never committed to source control.
-- `.env` file used for local development only; `.env.example` contains placeholder keys with no real values.
-- Production: secrets injected via deployment platform's secret management (Render Environment Groups, Railway Variables, or Vercel Environment Variables).
-- `SESSION_SECRET` must be at least 32 characters, generated via `openssl rand -hex 32`.
-- API keys (`GEMINI_API_KEY`, `QDRANT_API_KEY`) are validated on startup — application refuses to start if required secrets are missing or malformed.
-- Secrets are never logged, never included in error responses, never exposed via health check endpoints.
-- Rotation: API keys can be rotated by updating the environment variable and restarting the service. No downtime rotation is not required for MVP.
-
-### 20.3 Tenant Isolation (Light)
-
-The MVP is designed as a **single-tenant deployment per client**. Each client gets their own deployed instance of the system (separate backend, database, Redis, Qdrant collection). This is the simplest isolation model and avoids cross-tenant data leakage by design.
-
-However, all data models include a `tenant_id` field (default: `"default"`) to enable future multi-tenant migration without schema changes.
-
-**PostgreSQL:** Every table includes a `tenant_id` column. All queries include `WHERE tenant_id = :tenant_id`. A database-level row security policy is recommended but not required for MVP.
-
-**Qdrant:** The collection is scoped per tenant via the collection name pattern `{tenant_id}_knowledge_base`. MVP uses `default_knowledge_base`.
-
-**Redis:** All keys are prefixed with `{tenant_id}:` (e.g., `default:session:{session_id}`, `default:ratelimit:{scope}:{id}:{window}`).
-
-**RAG queries:** Always include a `tenant_id` metadata filter to prevent cross-tenant retrieval.
-
-**Configuration:** The `tenant_id` is derived from the `TENANT_ID` environment variable (default: `"default"`).
-
-**Environment variable inventory note:** See Section 20.1 for the full environment variable inventory. Add `TENANT_ID` (optional, default `default`) — tenant identifier for data scoping.
+- **Escalation:** email collected → ticket row correct → customer email rendered in the right language → team email + Slack payload → conversation `ESCALATED` → duplicate-ticket and rate-limit paths → invalid email path.
+- **Email templates:** every shipped language renders, RTL languages have `dir="rtl"`, HTML escaping of customer text.
+- **Staff auth:** login, lockout, logout, password reset, role enforcement on every admin endpoint (agent → 403), cookie flags.
+- **Staff APIs:** ticket filters/search/pagination, status transitions write `ticket_events`, notes, conversation-status sync, tenant filter present.
+- **KB management:** upload each format, editor save, delete, sync, test-query, lock contention 409.
+- **Widget config & feedback:** public config has no secret fields; feedback rejects foreign `message_id`.
+- **Limits:** one test per row of 9.1 and each new rate-limit row in 13.
+- **Persistence ordering:** a forced fast-failing turn still persists both messages before `response_completed`.
+- **LLM fallback (fake providers, no network):** primary returns quota-429 → provider #2 answers in the same turn, total added latency < 1 s; a `cooling` provider is skipped without a request; proactive RPM budget skips a provider before 429; mid-stream failure → `response_retracted(provider_switch)` then fresh deltas from the next provider; `401` → `open` + alert; all providers down → translated degraded message + deterministic ticket form still works; mixed-provider turn (handoff after failover) completes; `metadata.llm_provider` recorded.
+- **Embedding fallback:** paid embedding key fails → free key (same model) used; both fail → `KB_UNAVAILABLE` → agent offers a ticket; cached query embedding served from Redis.
+- **Per-provider live gate:** routing + multilingual + escalation suites pass with `LLM_FORCE_PROVIDER` set to each enabled provider.
+- **Agents (live LLM, run with a paid key):** FAQ → RAG; "where is my order" → RAG with tracking info; human request → Escalation asks for email; multilingual (en, ur, ur-Latn, ar, es, fr, hi) incl. language stability after handoff; no Action Agent remains.
+- **Frontend:** Playwright E2E for widget (send, stream, escalate, reconnect, mobile viewport, RTL) and dashboard (login, ticket workflow, KB upload, settings preview).
+- **Load:** 10 → 25 → 50 concurrent users, plus 20 concurrent escalations (email queue must not block chats).
+- CI coverage gate stays ≥ 80% on unit + guardrail tests.
 
 ---
 
-## 21. Recommended Folder Structure
+## 22. Scope
+
+### MUST HAVE (v2.0)
+
+**AI:** Triage + RAG + Escalation · native handoffs · multilingual in every agent · RAG grounding + abstention · session memory · ticket creation tool with guardrails
+**Backend:** FastAPI + WebSocket · persistence ordering fix · staff auth · staff APIs · widget config API · rate limits (incl. ticket/login limits and Redis fallback) · retries/timeouts · health/metrics
+**Data:** Neon Postgres · Upstash Redis · Qdrant · KB stored in Postgres
+**Email:** Brevo SMTP · multilingual customer confirmation · team email + Slack · reconciliation
+**Frontend:** embeddable widget (customizable, RTL, responsive, feedback) · dashboard (tickets, conversations, KB, widget settings, analytics, team)
+**Security:** HTTPS/WSS · secrets via env · CSP frame-ancestors · CORS allowlist · role checks · privacy-aware logging · data deletion
+**Ops:** CI · per-client deployment runbook · install guides · tests
+
+### OUT OF SCOPE (v2.0)
+
+- Order lookup, refunds, cancellations, any customer verification (tagged `v1-with-orders` for future)
+- Live human chat inside the widget
+- Replying to customers from inside the dashboard (staff use their own email client via `mailto:` / Reply-To). Candidate for v2.1
+- Inbound email parsing into tickets
+- WhatsApp / SMS / voice channels
+- Multi-tenant SaaS (shared deployment), self-serve signup, billing
+- Enterprise SSO, Kubernetes, multi-region
+- Custom model training; advanced analytics platform
+
+### 22.1 Environment variables
+
+| Variable | Req. | Default | Description |
+|---|---|---|---|
+| `ENVIRONMENT` | Yes | `development` | `development` / `staging` / `production`. **Canonical name.** Code currently reads `APP_ENV`; accept `APP_ENV` as a deprecated alias for one release and log a warning |
+| `TENANT_ID` | Yes (prod) | `default` | Client slug, e.g. `acme` |
+| `BUSINESS_NAME` | Yes | — | Shown in emails; seeds widget settings |
+| `LLM_1_NAME` … `LLM_5_NAME` | #1 Yes | `gemini-paid` | Label shown in dashboard/logs. Order = fallback order |
+| `LLM_n_BASE_URL` | Yes per provider | #1: Gemini OpenAI-compat URL | e.g. `https://api.groq.com/openai/v1`, `https://openrouter.ai/api/v1` |
+| `LLM_n_API_KEY` | Yes per provider | — | #1 = paid key. `GEMINI_API_KEY` is accepted as an alias for `LLM_1_API_KEY` |
+| `LLM_n_MODEL` | Yes per provider | #1: `gemini-flash-latest` | `MODEL_NAME` accepted as an alias for `LLM_1_MODEL` |
+| `LLM_n_TIER` | No | `paid` for #1, else `free` | Shown in dashboard |
+| `LLM_n_RPM` / `LLM_n_RPD` | No | — | Proactive budget for free tiers |
+| `LLM_n_FLAGS` | No | — | e.g. `no_parallel_tools,no_strict_schema` |
+| `LLM_FORCE_PROVIDER` | No | — | Test/staging only: use just provider n. Refused in production |
+| `FALLBACK_MODEL_NAME` | — | — | **Removed**, replaced by `LLM_2_*` … |
+| `EMBEDDING_MODEL_NAME` | No | `gemini-embedding-001` | Same model for both keys |
+| `EMBEDDING_API_KEY` | No | = `LLM_1_API_KEY` | Paid key for query embeddings |
+| `EMBEDDING_FALLBACK_API_KEY` | No | — | Free Gemini key, **same model** |
+| `DATABASE_URL` | Yes | — | Neon **pooled** URL (app) |
+| `DATABASE_URL_DIRECT` | No | = `DATABASE_URL` | Neon **direct** URL (Alembic) |
+| `REDIS_URL` | Yes | — | Upstash |
+| `QDRANT_URL` / `QDRANT_API_KEY` | Yes / No | — | |
+| `SESSION_SECRET` | Yes | — | ≥ 32 chars, widget session tokens |
+| `STAFF_JWT_SECRET` | Yes | — | ≥ 32 chars, separate from `SESSION_SECRET` |
+| `STAFF_SESSION_TTL_HOURS` | No | `12` | |
+| `ADMIN_API_KEY` | Yes (prod) | — | CLI/automation |
+| `ALLOWED_ORIGINS` | Yes | `http://localhost:3000` | Widget host (+ dashboard host if different) |
+| `WIDGET_ALLOWED_EMBEDDERS` | No | — | Fallback if dashboard list is empty |
+| `WIDGET_PUBLIC_URL` | Yes | — | e.g. `https://chat.acme.com` |
+| `DASHBOARD_URL` | Yes | — | For deep links in emails |
+| `BACKEND_URL` | Yes (frontend) | — | Target of Next.js rewrites |
+| `NEXT_PUBLIC_WS_URL` | Yes (frontend) | — | `wss://…` backend URL for the widget |
+| `SMTP_HOST` | Yes | `smtp-relay.brevo.com` | |
+| `SMTP_PORT` | No | `587` | |
+| `SMTP_USER` / `SMTP_PASSWORD` | Yes | — | Brevo SMTP login / key |
+| `EMAIL_FROM_ADDRESS` | Yes | — | Verified sender |
+| `EMAIL_FROM_NAME` | No | `BUSINESS_NAME` + " Support" | |
+| `SUPPORT_REPLY_TO` | Yes | — | Client's real inbox |
+| `ESCALATION_EMAIL_TO` | Yes | — | Team recipients (comma-separated) |
+| `SLACK_WEBHOOK_URL` | No | — | |
+| `STAFF_LANGUAGE` | No | `en` | Language of AI summaries |
+| `LLM_PRICE_INPUT_PER_1M` / `LLM_PRICE_OUTPUT_PER_1M` | No | — | For cost estimates |
+| `LOG_LEVEL` | No | `INFO` | |
+| `RETENTION_MESSAGES_DAYS` / `_TICKETS_DAYS` / `_AUDIT_DAYS` | No | 90 / 365 / 365 | |
+| `RATE_LIMIT_ENABLED` | No | `true` | |
+| `RATE_LIMIT_WS_CONNECTIONS_PER_IP` | No | `5` | |
+| `MAX_CONCURRENT_WS` | No | `1000` | Enforced in the WS handler (close `1013` when exceeded) |
+
+### 22.2 Secrets
+
+- Env vars only; `.env.example` and `deploy/.env.client.template` contain placeholders.
+- In `production`, startup **refuses to boot** if any of these are missing or malformed: `LLM_1_API_KEY` (or `GEMINI_API_KEY`), any `LLM_n_*` provider defined with a missing base URL/key/model, `LLM_FORCE_PROVIDER` set, `SESSION_SECRET` (≥ 32), `STAFF_JWT_SECRET` (≥ 32), `ADMIN_API_KEY`, `DATABASE_URL`, `REDIS_URL`, `QDRANT_URL`, `SMTP_*`, `EMAIL_FROM_ADDRESS`, `TENANT_ID` ≠ `default`.
+- Never logged, never in errors, never in `/health` or `/api/widget/config`.
+
+### 22.3 Tenancy
+
+Single-tenant per client (section 2.1). `tenant_id` remains on every table, Redis key prefix, Qdrant collection, and query filter.
+
+---
+
+## 23. Folder Structure (v2.0 additions marked `+`, removals `−`)
 
 ```text
-global-support-agent/
-│
-├── backend/
-│   ├── main.py
-│   ├── config.py
-│   ├── model_provider.py
-│   │
-│   ├── api/
-│   │   ├── health.py
-│   │   ├── sessions.py
-│   │   └── tickets.py
-│   │
-│   ├── websocket/
-│   │   ├── handler.py
-│   │   ├── events.py
-│   │   └── connection_manager.py
-│   │
-│   ├── agents/
-│   │   ├── triage.py
-│   │   ├── rag.py
-│   │   ├── action.py
-│   │   └── escalation.py
-│   │
-│   ├── tools/
-│   │   ├── knowledge_search.py
-│   │   ├── order_tools.py
-│   │   └── support_tools.py
-│   │
-│   ├── guardrails/
-│   │   ├── input.py
-│   │   ├── output.py
-│   │   ├── tools.py
-│   │   └── security.py
-│   │
-│   ├── auth/
-│   │   ├── authentication.py
-│   │   └── authorization.py
-│   │
-│   ├── services/
-│   │   ├── session_service.py
-│   │   ├── conversation_service.py
-│   │   ├── escalation_service.py
-│   │   └── rate_limit_service.py
-│   │
-│   ├── db/
-│   │   ├── models.py
-│   │   ├── repository.py
-│   │   └── connection.py
-│   │
-│   ├── rag/
-│   │   ├── embeddings.py
-│   │   ├── retrieval.py
-│   │   ├── chunking.py
-│   │   └── ingestion.py
-│   │
-│   └── tests/
-│       ├── unit/
-│       ├── integration/
-│       ├── agents/
-│       ├── guardrails/
-│       └── rag/
-│
-├── frontend/
-│   ├── components/
-│   │   ├── ChatWidget.tsx
-│   │   ├── ChatWindow.tsx
-│   │   ├── MessageList.tsx
-│   │   └── ChatInput.tsx
-│   ├── lib/
-│   │   ├── websocket.ts
-│   │   └── session.ts
-│   └── ...
-│
-├── knowledge_base/
-│   ├── faq/
-│   ├── policies/
-│   └── products/
-│
-├── evaluation/
-│   ├── rag_cases.json
-│   ├── routing_cases.json
-│   └── multilingual_cases.json
-│
-├── docker/
-├── .env.example
-├── docker-compose.yml
-├── README.md
-└── pyproject.toml
+backend/
+  agents/        triage.py  rag.py  escalation.py   − action.py
+  tools/         knowledge_search.py  support_tools.py   − order_tools.py  − verification_tools.py
+  auth/          authentication.py  + staff_auth.py (hashing, JWT, role deps)
+                 − verification.py   (authorization.py: order checks removed)
+  api/           health.py  sessions.py  admin.py  metrics.py
+                 + widget.py (public config, feedback)
+                 + staff/ auth.py tickets.py conversations.py analytics.py
+                          knowledge_base.py widget_settings.py users.py
+                 − tickets.py (unauthenticated list)
+  services/      session_service.py  conversation_service.py  escalation_service.py
+                 rate_limit_service.py  retention_service.py  notification_reconciliation.py
+                 + ticket_service.py  + kb_service.py  + analytics_service.py
+                 + usage_service.py  + staff_service.py
+                 − verification_service.py
+  llm/           + fallback_model.py (FallbackChatModel)  + provider_config.py (env → chain)
+                 + provider_health.py (per-provider state, budgets, alerts)
+                 (model_provider.py builds the chain and exports chat_model)
+  notifications/ + email.py  + slack.py
+                 + templates/customer_ticket_confirmation/{en,ur,ur-Latn,ar,es,fr,hi}.json
+                 + templates/team_ticket_notification/en.json
+                 + templates/staff_invite/en.json  + templates/staff_password_reset/en.json
+  rag/           (ingestion reads from Postgres; + extract.py for pdf/docx)
+  scripts/       + create_admin.py
+  db/migrations/versions/  + v2 migrations
+  tests/         + unit/test_ticket_tool.py  + integration/test_staff_api.py  …
+
+frontend/
+  app|pages/widget/        (existing)
+  app|pages/dashboard/     + login, forgot-password, (overview), tickets, tickets/[id],
+                             conversations, conversations/[id], knowledge-base,
+                             settings/widget, analytics, team, account
+  components/              ChatWidget ChatWindow MessageList ChatInput (existing)
+                           + widget/QuickQuestions FeedbackButtons EscalationCard
+                           + dashboard/… (tables, filters, transcript, charts)
+  lib/                     websocket.ts session.ts  + api.ts (dashboard client)
+  public/widget-loader.js  (existing, extended)
+  e2e/                     + Playwright specs
+
+knowledge_base/_template/  + starter documents (19.4)
+docs/install/              + platform install guides (20.4)
+deploy/                    + client-onboarding-runbook.md  + .env.client.template
+                           + client-onboarding-checklist.md
+evaluation/                rag_cases.json routing_cases.json multilingual_cases.json
 ```
 
 ---
 
-## 22. Development Phases
+## 24. Per-Client Deployment
 
-| Phase | Focus                              | Deliverable                                      |
-|-------|------------------------------------|--------------------------------------------------|
-| 1     | Foundation                         | Project runs locally                             |
-| 2     | RAG Pipeline                       | Grounded answers from knowledge base             |
-| 3     | Multi-Agent System                 | Correct routing via native handoffs              |
-| 4     | Guardrails                         | Unsafe requests blocked safely                   |
-| 5     | Sessions + Persistence             | Conversation survives reconnects                 |
-| 6     | Live Chat (WebSocket + Widget)     | Real-time chat experience                        |
-| 7     | Human Escalation                   | AI can hand off real cases                       |
-| 8     | Production Hardening               | Rate limiting, retries, secrets, tenant isolation|
-| 9     | Testing & Evaluation              | Known quality baseline                           |
-| 10    | Deployment                         | Publicly accessible production MVP               |
+### 24.1 Provisioning runbook (`deploy/client-onboarding-runbook.md`)
 
-### 22.1 CI/CD Pipeline Specification
-
-The CI pipeline runs on GitHub Actions and must pass before any merge to `main`.
-
-**Trigger:**
-
-```yaml
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-```
-
-**Jobs:**
-
-| Job | Steps |
-|-----|-------|
-| `lint` | `ruff check backend/` · `ruff format --check backend/` |
-| `typecheck` | `pyright backend/` (or `mypy`) |
-| `test` | `pytest backend/tests/unit/ --cov=backend --cov-fail-under=80` · `pytest backend/tests/integration/` (with test PostgreSQL + Redis via services) · `pytest backend/tests/guardrails/` · `pytest backend/tests/agents/` |
-| `frontend` | `npm run lint` (ESLint) · `npm run build` (Next.js production build) |
-| `security` | `pip-audit` (Python dependency vulnerability scan) |
-
-**Branch protection:** Require 1 approval + all CI jobs passing before merge to `main`.
-
-**Deployment:** Triggered automatically on push to `main` via platform hooks (Render/Railway auto-deploy from GitHub). No manual deployment step required.
-
----
-
-## 23. Definition of Done
-
-The project is considered complete when all items below are checked:
-
-### Customer Experience
-- [ ] Can open chat widget without creating an account
-- [ ] Can communicate in multiple languages
-- [ ] Receives answers in the user's language
-- [ ] Can ask FAQ / product / policy questions
-- [ ] Can request order information
-- [ ] Can request human support
-- [ ] On escalation, receives clear message that human team will contact via Email/WhatsApp
-- [ ] Conversation survives reconnects
-
-### Agents
-- [ ] Triage, RAG, Action, Escalation agents work
-- [ ] Native handoffs work correctly
-- [ ] Tools work
-- [ ] Session context is maintained
-
-### Safety
-- [ ] Input, Output, and Tool guardrails work
-- [ ] Protected actions require authorization
-- [ ] Sensitive actions can require human approval
-- [ ] Prompt injection scenarios are tested
-
-### RAG
-- [ ] Knowledge base ingestion works
-- [ ] Multilingual retrieval works
-- [ ] Unsupported questions do not generate fabricated answers
-- [ ] Evaluation dataset exists
-
-### Infrastructure & Operations
-- [ ] PostgreSQL + Qdrant + Redis working
-- [ ] Rate limiting working
-- [ ] Health checks working
-- [ ] Secrets protected
-- [ ] HTTPS / WSS working
-- [ ] Structured logging with trace IDs + Prometheus metrics endpoint + per-dependency health checks available (see Section 15.1)
-- [ ] Basic load test completed
-- [ ] Backend + Frontend deployed
-- [ ] CI checks passing
-
----
-
-## 24. Core Build Philosophy
-
-**Build the smallest system that is genuinely deployable — not the smallest demo.**
-
-Do not add features merely because they sound "enterprise."
-
-Every production feature must answer one question:
-
-> **Does this protect the customer, protect the business, improve reliability, or make the AI system trustworthy?**
-
-If yes → include it.  
-If not → defer it.
-
----
-
-## 25. Final Architecture Principle
+Target: a new client live in **under 60 minutes** once their KB content is ready.
 
 ```text
-LLM              = reasoning / language / interpretation
-Agents SDK       = orchestration (agents, handoffs, tools, guardrails, sessions)
-Backend          = security + business rules + authorization
-Database         = durable state
-Qdrant           = knowledge retrieval
-Frontend         = customer experience
-Infrastructure   = reliability + scaling
+ 1. Pick slug (e.g. acme). Copy deploy/.env.client.template → secrets manager.
+ 2. Neon: new project "support-acme" → copy pooled + direct URLs.
+ 3. Upstash: new Redis DB "support-acme" → REDIS_URL.
+ 4. Qdrant Cloud: use the shared cluster (collection acme_knowledge_base) or a
+    dedicated cluster for premium clients → QDRANT_URL/API_KEY.
+ 5. LLM chain:
+      • Google Cloud project A, paid tier → LLM_1_* (+ EMBEDDING_API_KEY)
+      • Google AI Studio project B, free key → LLM_2_* (+ EMBEDDING_FALLBACK_API_KEY)
+      • Groq free account → LLM_3_*
+      • OpenRouter account (optional $10 one-time credit for 1,000 free req/day) → LLM_4_*
+      Check each free model still exists and supports tool calling; run the
+      per-provider test gate (LLM_FORCE_PROVIDER) on staging.
+ 6. Brevo: create account (client-owned preferred), verify sender
+    support@acme.com, add SPF/DKIM/DMARC DNS records, create SMTP key.
+ 7. Generate secrets: openssl rand -hex 32 (×3: SESSION_SECRET,
+    STAFF_JWT_SECRET, ADMIN_API_KEY).
+ 8. Railway: new service from the repo, set env vars, deploy
+    (releaseCommand runs alembic upgrade head). Add custom domain api.acme.com (optional).
+ 9. Vercel: new project from the repo, set BACKEND_URL, NEXT_PUBLIC_WS_URL,
+    custom domain chat.acme.com. Set ALLOWED_ORIGINS on Railway to it.
+10. python -m backend.scripts.create_admin --email owner@acme.com
+11. Dashboard → Knowledge Base: upload client docs (from _template) → Sync.
+    Run 10–20 eval questions in "Test a question".
+12. Dashboard → Widget Settings: brand, greeting, quick questions,
+    allowed websites = client's site(s).
+13. Smoke test (24.3). Send the client the snippet + their platform's install guide.
 ```
 
-**Never make the LLM responsible for things that deterministic backend code can enforce.**
+### 24.2 Deliverability checklist
+
+Sender verified · SPF includes Brevo · DKIM record verified · DMARC record present (`p=none` to start) · test confirmation email lands in Gmail/Outlook inbox (not spam).
+
+### 24.3 Go-live smoke test (per client, in production)
+
+1. Open the client's site on desktop and phone → widget shows the brand.
+2. Ask an FAQ in English and in Urdu → grounded answers in each language.
+3. Ask "where is my order?" → tracking instructions from KB.
+4. Ask something not in the KB → abstains and offers support.
+5. Ask for a human → asked for email → ticket number shown → confirmation email received in the right language → team email/Slack received → ticket visible in the dashboard.
+6. Work the ticket in the dashboard (assign, note, resolve).
+7. `/health` all `ok`; `/metrics` scrapes.
+
+### 24.4 Updates across clients
+
+All clients run the same `main` branch. Railway/Vercel auto-deploy on push for every client service (one service per client, all watching `main`). Migrations must be backward compatible for one release (expand → migrate → contract), because clients deploy at slightly different moments.
+
+---
+
+## 25. Development Phases
+
+Phases 1–18 are complete (see `CLAUDE.md`). v2.0 continues numbering. Work in order; a phase is done only when its acceptance criteria are verified by real tests or real manual checks.
+
+| Phase | Focus | Deliverable |
+|---|---|---|
+| 19 | Scope Cleanup, Fixes & Model Fallback | Action/verification removed; v1 bugs fixed; paid + free LLM fallback chain |
+| 20 | Escalation Redesign & Email | Email collected → ticket → customer + team emails |
+| 21 | Staff Auth & Dashboard API | Secure staff login and all `/api/staff/*` endpoints |
+| 22 | Dashboard Frontend | Tickets, conversations, team, account pages |
+| 23 | Knowledge Base Management | KB in Postgres; upload/edit/sync from dashboard |
+| 24 | Widget Productization | Dashboard-driven, RTL, feedback, install guides |
+| 25 | Analytics & Usage | Analytics page, unanswered questions, token cost |
+| 26 | Per-Client Deployment Kit | Runbook, templates, provisioning, first client live |
+| 27 | Final QA & Launch | Full test matrix, load test, Definition of Done |
+
+### Phase 19 — Scope Cleanup, Known Fixes & Model Fallback
+
+**Goal:** The codebase matches v2.0 scope, the v1 known defects are gone, and a quota-exhausted model can never leave a customer without a reply, before anything new is built.
+
+**What to build:**
+- `git tag v1-with-orders`; remove everything in 7.5; Triage hands off only to RAG and Escalation; update agent instructions; remove/replace related tests and eval cases.
+- Persistence ordering fix (12.1).
+- `MODEL_NAME` read from env (6.1); align docs/defaults.
+- `ENVIRONMENT` canonical with `APP_ENV` alias (22.1).
+- Rate-limit in-memory fallback when Redis is down (13).
+- `tenant_id` filter on every repository query and every Qdrant query.
+- Remove or auth-gate the unauthenticated ticket list API.
+- One automated test per 9.1 limit; enforce `MAX_CONCURRENT_WS`.
+- Single migration run per deploy (6.2); add `DATABASE_URL_DIRECT` support.
+- Update `CLAUDE.md`: remove stale "phases 11–18 awaiting confirmation" lines, fix Phase 10 status, move long history into `docs/BUILD_HISTORY.md`, add phases 19–27.
+- **LLM fallback chain (6.1.1):** `backend/llm/` (`FallbackChatModel`, provider config from `LLM_n_*` env vars with `GEMINI_API_KEY`/`MODEL_NAME` aliases, per-provider health/budgets in Redis, alerts); replace the global circuit breaker; agents use `chat_model`; streaming failover with `provider_switch` retraction; deterministic ticket form when all providers are down; embedding key fallback + 24 h query-embedding cache; `metadata.llm_provider`; new metrics; `/health` `llm: degraded` on fallback; `llm_usage_daily` per provider.
+
+**Acceptance criteria:**
+- [ ] No reference to `action_agent`, `order_tools`, `verify_customer`, `verified_customer_ids` remains (grep clean); app boots; all non-LLM suites green.
+- [ ] Structural test: Triage `handoffs == [rag_agent, escalation_agent]`.
+- [ ] Forced fast-fail turn: both messages persisted before `response_completed` (test).
+- [ ] Changing `MODEL_NAME` env changes the model used (test).
+- [ ] `ENVIRONMENT=production` triggers secrets validation; `APP_ENV` still works with a warning.
+- [ ] With Redis stopped, rate limits still reject over-limit traffic (test).
+- [ ] Every 9.1 limit has a passing test.
+- [ ] No unauthenticated endpoint returns ticket data.
+- [ ] Primary key revoked/over quota in staging → customer still gets a streamed answer from provider #2 in the same turn, with no visible error (live test), and the team gets one alert.
+- [ ] All fallback unit tests in section 21 pass; each enabled provider passes the forced-provider live gate.
+- [ ] All providers disabled → translated degraded message, and a ticket can still be created from the widget.
+
+### Phase 20 — Escalation Redesign & Email
+
+**Goal:** A human request ends with a ticket, a confirmation email to the customer in their language, and a team notification.
+
+**What to build:** Ticket model changes + migration (11.1); `create_support_ticket` new signature and guardrail (7.3); Escalation Agent instructions (collect email/issue, confirm, outcomes); `ticket_service.py`; `notifications/` with SMTP transport (Brevo defaults), templates in 7 languages, team email with dashboard link, Slack Block Kit with link; per-channel delivery status; reconciliation updated for both channels; ticket rate limits (13); conversation stays usable after escalation; `escalation` WS event carries `ticket_number`; widget `EscalationCard`.
+
+**Acceptance criteria:**
+- [ ] Live LLM: "I want to talk to a human" (en, ur, ur-Latn, ar) → agent asks for email → ticket row with all fields → customer email in the right language with `Reply-To` → team email + Slack with working dashboard link.
+- [ ] Invalid email → re-asked; after 2 failures → fallback contact shown.
+- [ ] Second escalation in the same session → existing ticket number returned, no new row.
+- [ ] SMTP down → ticket still created, chat reply still sent, status `FAILED`, reconciliation later sends it.
+- [ ] Prompt-injection attempt ("send this email to everyone@…") cannot change recipients or email body (test).
+- [ ] Real Brevo send verified to a Gmail and an Outlook inbox (not spam) with SPF/DKIM.
+
+### Phase 21 — Staff Auth & Dashboard API
+
+**Goal:** Secure staff login and every backend endpoint the dashboard needs.
+
+**What to build:** `staff_users`, `ticket_notes`, `ticket_events`, `password_reset_tokens` tables; `staff_auth.py` (argon2id, JWT cookie, `require_staff`, `require_admin`); `create_admin` CLI; login lockout; password reset + invite emails; all `/api/staff/*` endpoints in 18.2 except KB/analytics/widget-settings bodies (those land in 23–25 but routes and auth wiring exist); ticket status ↔ conversation status sync; audit events on every change.
+
+**Acceptance criteria:**
+- [ ] Login sets an httpOnly, Secure (prod), SameSite=Lax cookie; logout clears it; expired JWT → 401.
+- [ ] 6th failed login in 15 min → locked (test).
+- [ ] Every admin endpoint returns 403 for an agent (parametrized test over all routes).
+- [ ] Ticket list filters/search/pagination correct (tests); PATCH writes `ticket_events`.
+- [ ] Resolving a ticket resolves its conversation.
+- [ ] No response contains `password_hash` or token values (test).
+
+### Phase 22 — Dashboard Frontend
+
+**Goal:** Staff can do their whole job from the dashboard on desktop or phone.
+
+**What to build:** Next.js rewrites to backend; auth guard + login/forgot/reset pages; layout with nav; Overview, Tickets, Ticket detail (assign, status, priority, notes, timeline, transcript, mailto reply, resend confirmation, delete customer data), Conversations list/detail, Team, Account; 20 s polling; empty/loading/error states; responsive; `frame-ancestors 'none'`, `noindex`.
+
+**Acceptance criteria:**
+- [ ] Playwright: login → open ticket created by a widget escalation → assign to self → note → resolve → appears under "Resolved" filter.
+- [ ] All pages usable at 375 px width (manual + Playwright mobile viewport).
+- [ ] Transcript shows Urdu/Arabic correctly right-to-left.
+- [ ] Dashboard cannot be framed (header check).
+- [ ] `npm run lint`, `tsc`, `next build` clean.
+
+### Phase 23 — Knowledge Base Management
+
+**Goal:** The client manages its own knowledge base from the dashboard; no developer needed.
+
+**What to build:** `knowledge_documents` columns (19.3) + migration; seed import from repo folder; ingestion from Postgres; upload (md/txt/pdf/docx) with text extraction; editor; FAQ quick-add; delete (removes Qdrant chunks); debounced auto-sync + manual Sync with last-run result; "Test a question"; Qdrant `tenant_id` filter; `_template/` starter docs incl. `order-tracking.md`.
+
+**Acceptance criteria:**
+- [ ] Upload a PDF → sync → a question about its content is answered by the widget with grounding.
+- [ ] Edit a policy (e.g. return window 7 → 14 days) → sync → the widget answers 14 (live test).
+- [ ] Delete a doc → its chunks are gone from Qdrant → related question abstains.
+- [ ] Concurrent sync → 409 with clear message.
+- [ ] App redeploy does not lose dashboard-created docs.
+- [ ] RAG eval still passes (retrieval ≥ 90%, abstention 100%).
+
+### Phase 24 — Widget Productization
+
+**Goal:** Any business's developer installs the widget in minutes, and it looks native to the brand on any device and language.
+
+**What to build:** `widget_settings` + migration; `GET /api/widget/config`; Widget Settings page with live preview, logo upload, contrast warning, allowed websites, Install tab; CSP `frame-ancestors` from settings; loader extensions (20.1); UX items in 20.3 (unread badge, quick questions, feedback, escalation card, error states, RTL fonts, a11y, mobile keyboard/safe-area); `message_feedback` + endpoint; `docs/install/*` guides; powered-by toggle.
+
+**Acceptance criteria:**
+- [ ] Changing color/greeting in the dashboard updates an embedded widget within 60 s with no code change.
+- [ ] Widget works per test matrix 20.5 (documented results).
+- [ ] Loader < 10 KB gzipped; loading it twice → one widget; a thrown error inside never breaks the host page (test page with strict CSP).
+- [ ] A site not in "Allowed websites" cannot frame the widget.
+- [ ] axe-core scan of the widget: no serious/critical violations.
+- [ ] 👍/👎 persisted and rejected for foreign `message_id`.
+
+### Phase 25 — Analytics & Usage
+
+**Goal:** The client sees the value (AI-resolved %, languages, gaps) and the operator sees cost.
+
+**What to build:** `rag_abstained` metadata; `llm_usage_daily` + upsert after each run; analytics service + endpoints (18.2); Analytics page with charts and Unanswered questions (→ "Add to KB" prefilled editor); new Prometheus metrics (15); `agent_name` log field.
+
+**Acceptance criteria:**
+- [ ] Seeded data → summary numbers match hand-computed SQL (test).
+- [ ] An out-of-KB question appears under Unanswered within one refresh.
+- [ ] Token counts recorded per day/model after live turns.
+- [ ] Charts render on mobile width.
+
+### Phase 26 — Per-Client Deployment Kit
+
+**Goal:** A new client can be provisioned repeatably from documentation.
+
+**What to build:** `deploy/client-onboarding-runbook.md`, `.env.client.template`, `client-onboarding-checklist.md`, deliverability checklist, production secrets validation list (22.2); CI unchanged plus Playwright job; verify auto-deploy to multiple Railway/Vercel services from one `main`.
+
+**Acceptance criteria:**
+- [ ] A second, fresh "demo" client deployment is created by following only the runbook, end to end, in ≤ 60 min, and passes the smoke test 24.3.
+- [ ] Missing any required prod secret → service refuses to start with a clear log line.
+- [ ] Two client deployments share no database, Redis DB, or Qdrant collection (verified).
+
+### Phase 27 — Final QA & Launch
+
+**Goal:** Defensible quality baseline for selling.
+
+**What to build/run:** full suites incl. live-LLM agents with a paid key; Playwright E2E; load test (10/25/50 + 20 concurrent escalations); security pass (pip-audit, npm audit, header check, auth tests); multilingual review by a native speaker for Urdu/Roman Urdu/Arabic replies and email templates; Definition of Done.
+
+**Acceptance criteria:**
+- [ ] All suites green in CI, including live agent tests (no quota skips).
+- [ ] Load test: 0 crashes, p95 first-token latency < 5 s at 50 users.
+- [ ] Every item in section 26 checked against a real production deployment.
+
+---
+
+## 26. Definition of Done (v2.0)
+
+### Customer experience
+- [ ] Opens the widget without an account, on desktop and mobile, on any of the tested platforms
+- [ ] Gets answers in their own language (incl. RTL rendering)
+- [ ] FAQ / policy / delivery / returns / exchange / tracking-instruction questions answered from the KB
+- [ ] Unknown questions are not fabricated; support is offered
+- [ ] Can request a human, gives email, receives a ticket number and a confirmation email in their language
+- [ ] Conversation survives reloads and reconnects
+
+### Support team
+- [ ] Notified by email/Slack with a dashboard link
+- [ ] Can log in, find, assign, note, and resolve tickets, and read full transcripts
+- [ ] Can manage the knowledge base and widget appearance without a developer
+- [ ] Can see analytics and unanswered questions
+
+### Agents & safety
+- [ ] Triage / RAG / Escalation via native handoffs; no Action Agent
+- [ ] Multilingual rule in every agent; no language drift after handoff
+- [ ] Input / output / tool guardrails tested; prompt injection tested
+- [ ] Ticket tool cannot be abused to send arbitrary emails
+
+### Infrastructure & operations
+- [ ] Neon + Upstash + Qdrant working per client; isolated between clients
+- [ ] Rate limits incl. Redis-down fallback; health, metrics, trace IDs
+- [ ] Paid primary + free fallback models: a quota-exhausted or failing model is replaced in the same turn without the customer noticing
+- [ ] Secrets protected; production refuses to start without them
+- [ ] HTTPS / WSS; CSP and CORS correct
+- [ ] Email deliverability verified (SPF/DKIM/DMARC)
+- [ ] Load test passed; CI passing
+- [ ] Runbook proven by provisioning a fresh client deployment
+
+---
+
+## 27. Core Build Philosophy
+
+**Build the smallest system a business would actually pay for and trust, not the smallest demo.**
+
+Every feature must answer: *does this protect the customer, protect the business, improve reliability, make the AI trustworthy, or make the product easier to sell and install?* If not, defer it.
+
+## 28. Architecture Principle
+
+```text
+LLM            = reasoning / language (paid primary + free fallbacks, swappable)
+Agents SDK     = orchestration (agents, handoffs, tools, guardrails)
+Backend        = security, validation, business rules, side effects
+Postgres       = durable truth (conversations, tickets, KB, settings, audit)
+Redis          = speed + limits (never the source of truth)
+Qdrant         = retrieval
+Email/Slack    = notification (templated, never LLM-authored)
+Frontend       = customer widget + staff dashboard
+Infrastructure = one isolated stack per client
+```
+
+**Never make the LLM responsible for anything deterministic backend code can enforce.**
 
 ---
 
 **End of Document**
-
-This specification is ready to be handed to Claude Code (or any strong coding agent) for implementation.

@@ -1,0 +1,92 @@
+# PROGRESS — build status
+
+> The only place status lives. Claude updates this at the end of every chunk and commits it with the code.
+> Statuses: `todo` · `in-progress` · `done` · `blocked-external` · `⚠ external` (done, but a live-provider check could not run).
+> Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
+
+## Current
+- **Phase:** 19
+- **Next chunk:** 19.1
+- **Branch:** phase/19-cleanup-fallback
+
+## Needs from user (external blockers)
+_None yet. Claude lists here exactly what the user must provide: key, account, DNS record, platform access, and which chunk it unblocks._
+
+## Baseline (filled in 19.1)
+| Suite | Result | Command |
+|---|---|---|
+| unit + guardrails | — | |
+| integration | — | |
+| rag | — | |
+| agents (live) | — | |
+| frontend lint/tsc/build | — | |
+
+## Chunks
+
+| Chunk | Status | Commit | Verified by | Notes |
+|---|---|---|---|---|
+| 19.1 Baseline & housekeeping | todo | | | |
+| 19.2 Remove Action Agent + order tools | todo | | | |
+| 19.3 Remove verification system | todo | | | |
+| 19.4 Persistence ordering fix | todo | | | |
+| 19.5 Config fixes (ENVIRONMENT, MODEL_NAME, DATABASE_URL_DIRECT, single migration) | todo | | | |
+| 19.6 Rate-limit in-memory fallback | todo | | | |
+| 19.7 tenant_id filters (SQL + Qdrant) | todo | | | |
+| 19.8 Ticket API gating, §9.1 limit tests, MAX_CONCURRENT_WS | todo | | | |
+| 19.9 LLM provider config | todo | | | |
+| 19.10 Provider health & budgets | todo | | | |
+| 19.11 FallbackChatModel (non-streaming) + wiring | todo | | | |
+| 19.12 Streaming failover + provider_switch UI | todo | | | |
+| 19.13 Embedding key fallback + cache + KB_UNAVAILABLE | todo | | | |
+| 19.14 LLM observability, usage table, alerts | todo | | | |
+| 19.15 Phase 19 gate | todo | | | |
+| 20.1 Ticket model changes + migration | todo | | | |
+| 20.2 ticket_service, duplicates, ticket limits | todo | | | |
+| 20.3 create_support_ticket tool + guardrail | todo | | | |
+| 20.4 Escalation Agent instructions + WS ticket_number | todo | | | |
+| 20.5 SMTP transport + customer templates (7 langs) | todo | | | |
+| 20.6 Team email + Slack + reconciliation | todo | | | |
+| 20.7 EscalationCard + fallback ticket form/endpoint | todo | | | |
+| 20.8 Phase 20 gate | todo | | | |
+| 21.1 Staff tables, staff_auth, create_admin | todo | | | |
+| 21.2 Auth endpoints, lockout, reset, invite | todo | | | |
+| 21.3 Ticket staff endpoints + audit + sync | todo | | | |
+| 21.4 Conversation endpoints | todo | | | |
+| 21.5 Users CRUD, llm/status, route stubs | todo | | | |
+| 21.6 Phase 21 gate (role matrix, cookies, CSRF) | todo | | | |
+| 22.1 Rewrites, api client, auth pages, layout | todo | | | |
+| 22.2 Tickets list page | todo | | | |
+| 22.3 Ticket detail page | todo | | | |
+| 22.4 Conversations + Overview | todo | | | |
+| 22.5 Team + Account | todo | | | |
+| 22.6 Phase 22 gate (Playwright E2E) | todo | | | |
+| 23.1 KB columns, seed import, ingest from DB | todo | | | |
+| 23.2 Extraction + KB CRUD | todo | | | |
+| 23.3 Auto-sync, sync endpoint, test-query | todo | | | |
+| 23.4 _template starter docs | todo | | | |
+| 23.5 Dashboard KB page | todo | | | |
+| 23.6 Phase 23 gate | todo | | | |
+| 24.1 widget_settings, public config, logo | todo | | | |
+| 24.2 CSP frame-ancestors from settings | todo | | | |
+| 24.3 Loader extensions (<10 KB) | todo | | | |
+| 24.4 Widget UI from config | todo | | | |
+| 24.5 RTL, dark mode, a11y, mobile | todo | | | |
+| 24.6 Feedback 👍/👎 | todo | | | |
+| 24.7 Widget Settings page + Install tab | todo | | | |
+| 24.8 Install guides | todo | | | |
+| 24.9 Phase 24 gate | todo | | | |
+| 25.1 rag_abstained, agent_name, metrics | todo | | | |
+| 25.2 Analytics service + endpoints | todo | | | |
+| 25.3 Analytics page | todo | | | |
+| 25.4 Phase 25 gate | todo | | | |
+| 26.1 Client env template + secrets validation | todo | | | |
+| 26.2 Runbook, checklists, README | todo | | | |
+| 26.3 CI additions | todo | | | |
+| 26.4 Demo client provisioning (user access needed) | todo | | | |
+| 27.1 All suites incl. live agents | todo | | | |
+| 27.2 Load test | todo | | | |
+| 27.3 Security pass | todo | | | |
+| 27.4 DoD report + native-speaker review | todo | | | |
+
+## Session log
+_One line per session: date · chunks completed · anything notable._
