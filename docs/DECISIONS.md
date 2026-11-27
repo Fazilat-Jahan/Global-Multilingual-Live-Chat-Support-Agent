@@ -1,0 +1,14 @@
+# DECISIONS
+
+> Why things are the way they are. One entry per decision: context · decision · consequences (3–6 lines).
+> Numbered `D-NNN`, newest at the bottom.
+
+## D-001 Lazy LLM/embedding clients and a lazy `chat_model` [19.0]
+- **Context:** `backend/model_provider.py` and `backend/rag/embeddings.py` built `AsyncOpenAI(...)` at import time. With `GEMINI_API_KEY` empty (CI has no secrets) the openai SDK fell back to `OPENAI_API_KEY` and raised "Missing credentials", crashing every importer (CI step "Ingest knowledge base").
+- **Decision:** cached factories `get_llm_client()` / `get_embedding_client()` (Gemini key + Gemini OpenAI-compatible `base_url`, traced httpx clients unchanged) raise `LLMConfigError("GEMINI_API_KEY is not set")` only when called. Agents use `chat_model`, a `LazyChatCompletionsModel` (Agents SDK `Model`) that builds its `OpenAIChatCompletionsModel` on the first request and delegates `get_response` / `stream_response` / `get_retry_advice`.
+- **Consequences:** importing any backend module never needs a key; `validate_required_secrets()` still refuses production startup without one. `gemini_model` / `external_client` are gone; `chat_model` is the single model object (19.11 replaces its internals with `FallbackChatModel`). No new dependency.
+
+## D-002 CI split: `ci.yml` (no secrets) + `live-llm.yml` (secret-gated) [19.0]
+- **Context:** the single CI workflow mixed the PR gate with KB ingestion, RAG retrieval and live agent tests that need a Gemini key and free-tier quota.
+- **Decision:** `ci.yml` runs lint, typecheck, test (migrations, unit+guardrail with ≥ 80% coverage, integration, all `-m "not live_llm"`), frontend (lint, `tsc --noEmit`, build) and security, with zero secrets. `live-llm.yml` exposes `secrets.GEMINI_API_KEY` as job env and guards every step with `if: env.GEMINI_API_KEY != ''`, printing a skip notice otherwise. Tests in `backend/tests/agents/` and `backend/tests/rag/` are auto-marked `live_llm` by a directory `conftest.py`; other live tests carry `@pytest.mark.live_llm` explicitly. Marker registered in `pyproject.toml`.
+- **Consequences:** only `ci.yml` jobs should be required by branch protection. Both workflows also run on pushes to `phase/**` so phase branches get feedback before a PR exists.

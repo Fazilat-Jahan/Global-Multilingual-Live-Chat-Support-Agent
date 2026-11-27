@@ -10,7 +10,7 @@
 - **Branch:** phase/19-cleanup-fallback
 
 ## Needs from user (external blockers)
-_None yet. Claude lists here exactly what the user must provide: key, account, DNS record, platform access, and which chunk it unblocks._
+- **GitHub Actions secret `GEMINI_API_KEY`** — Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI. Unblocks: live part of 19.0 and every live-LLM gate.
 
 ## Baseline (filled in 19.1)
 | Suite | Result | Command |
@@ -25,7 +25,7 @@ _None yet. Claude lists here exactly what the user must provide: key, account, D
 
 | Chunk | Status | Commit | Verified by | Notes |
 |---|---|---|---|---|
-| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | todo | | | |
+| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | in-progress | | local CI-equivalent (no .env, GEMINI_API_KEY=""): `ruff check`+`format --check`, `pyright backend/` 0 errors, `pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" --cov --cov-fail-under=80` 215 passed 93.6%, `pytest backend/tests/integration/ -m "not live_llm"` 30 passed, `npx tsc --noEmit` clean | awaiting GitHub Actions run on PR |
 | 19.1 Baseline & housekeeping | todo | | | |
 | 19.2 Remove Action Agent + order tools | todo | | | |
 | 19.3 Remove verification system | todo | | | |

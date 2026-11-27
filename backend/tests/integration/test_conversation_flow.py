@@ -28,6 +28,7 @@ def _collect_turn_events(ws) -> list[dict]:
             return events
 
 
+@pytest.mark.live_llm
 @pytest.mark.asyncio
 async def test_full_conversation_flow_persists_to_postgres():
     session_id = str(uuid.uuid4())

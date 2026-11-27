@@ -1,0 +1,112 @@
+name: Live LLM
+
+# Live checks that need a real Gemini key: KB ingestion (embeddings), RAG
+# retrieval tests, live agent tests, and the RAG evaluation. They run only
+# when the GEMINI_API_KEY repository secret is set; otherwise the job prints
+# a skip notice and succeeds. Not a required PR check: provider quota errors
+# here are external (CLAUDE.md §8, G3), not code failures.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "phase/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  live-llm:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: support_user
+          POSTGRES_PASSWORD: support_pass
+          POSTGRES_DB: support_agent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U support_user -d support_agent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      qdrant:
+        image: qdrant/qdrant:latest
+        ports:
+          - 6333:6333
+
+    # The `secrets` context is not allowed in a job-level `if`, so the secret
+    # is exposed as an env var and every step is guarded on it instead.
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      DATABASE_URL: postgresql+asyncpg://support_user:support_pass@localhost:5432/support_agent
+      REDIS_URL: redis://localhost:6379/0
+      QDRANT_URL: http://localhost:6333
+      QDRANT_API_KEY: ""
+      GEMINI_MODEL_NAME: gemini-flash-latest
+      GEMINI_EMBEDDING_MODEL: gemini-embedding-001
+      TENANT_ID: default
+      ADMIN_API_KEY: ci-test-key
+
+    steps:
+      - name: Skip notice
+        if: env.GEMINI_API_KEY == ''
+        run: echo "GEMINI_API_KEY not set, skipping live LLM checks"
+
+      - uses: actions/checkout@v4
+        if: env.GEMINI_API_KEY != ''
+
+      - uses: actions/setup-python@v5
+        if: env.GEMINI_API_KEY != ''
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        if: env.GEMINI_API_KEY != ''
+        run: pip install -e ".[dev]"
+
+      - name: Wait for Qdrant
+        if: env.GEMINI_API_KEY != ''
+        run: |
+          for i in $(seq 1 20); do
+            curl -sf http://localhost:6333/readyz && exit 0
+            sleep 2
+          done
+          echo "Qdrant did not become ready in time" && exit 1
+
+      - name: Run database migrations (Alembic)
+        if: env.GEMINI_API_KEY != ''
+        run: |
+          cd backend
+          alembic upgrade head
+
+      - name: Ingest knowledge base
+        if: env.GEMINI_API_KEY != ''
+        run: python -m backend.rag.ingestion --mode full
+
+      - name: RAG retrieval tests
+        if: env.GEMINI_API_KEY != ''
+        run: pytest backend/tests/rag/ -v
+
+      - name: Live agent tests
+        if: env.GEMINI_API_KEY != ''
+        run: pytest backend/tests/agents/ -m live_llm -v
+
+      - name: Other live-LLM tests
+        if: env.GEMINI_API_KEY != ''
+        run: pytest backend/tests/unit/ backend/tests/integration/ -m live_llm -v
+
+      - name: RAG evaluation
+        if: env.GEMINI_API_KEY != ''
+        run: python -m evaluation.run_rag_eval

@@ -2,7 +2,7 @@ from agents import Agent
 
 from backend.guardrails.input import validate_customer_input
 from backend.guardrails.output import validate_agent_output
-from backend.model_provider import gemini_model
+from backend.model_provider import chat_model
 from backend.tools.support_tools import create_support_ticket, notify_human_team
 
 escalation_agent = Agent(
@@ -33,7 +33,7 @@ right now.
 
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
-    model=gemini_model,
+    model=chat_model,
     tools=[create_support_ticket, notify_human_team],
     input_guardrails=[validate_customer_input],
     output_guardrails=[validate_agent_output],

@@ -3,7 +3,7 @@ from agents import Agent
 from backend.agents.escalation import escalation_agent
 from backend.guardrails.input import validate_customer_input
 from backend.guardrails.output import validate_agent_output
-from backend.model_provider import gemini_model
+from backend.model_provider import chat_model
 from backend.tools.order_tools import check_refund_status, lookup_order_status
 from backend.tools.support_tools import create_support_ticket
 from backend.tools.verification_tools import verify_customer
@@ -38,7 +38,7 @@ Agent.
 
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
-    model=gemini_model,
+    model=chat_model,
     tools=[lookup_order_status, check_refund_status, create_support_ticket, verify_customer],
     handoffs=[escalation_agent],
     input_guardrails=[validate_customer_input],

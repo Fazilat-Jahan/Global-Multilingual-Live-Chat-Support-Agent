@@ -8,14 +8,14 @@ import asyncio
 
 from agents import Agent, Runner
 
-from backend.model_provider import gemini_model
+from backend.model_provider import chat_model
 
 
 async def main() -> None:
     agent = Agent(
         name="Connectivity Test Agent",
         instructions="Reply with exactly one short sentence confirming you are online.",
-        model=gemini_model,
+        model=chat_model,
     )
     result = await Runner.run(agent, "Are you online?")
     print("Gemini response:", result.final_output)

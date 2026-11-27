@@ -3,7 +3,7 @@ from agents import Agent
 from backend.agents.escalation import escalation_agent
 from backend.guardrails.input import validate_customer_input
 from backend.guardrails.output import validate_agent_output
-from backend.model_provider import gemini_model
+from backend.model_provider import chat_model
 from backend.tools.knowledge_search import search_knowledge_base
 
 rag_agent = Agent(
@@ -28,7 +28,7 @@ Escalation Agent if they'd like to proceed that way now.
 
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
-    model=gemini_model,
+    model=chat_model,
     tools=[search_knowledge_base],
     handoffs=[escalation_agent],
     input_guardrails=[validate_customer_input],

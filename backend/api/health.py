@@ -82,10 +82,10 @@ async def _check_model_provider() -> str:
     if not settings.gemini_api_key:
         return "down"
 
-    from backend.model_provider import external_client
+    from backend.model_provider import get_llm_client
 
     try:
-        await asyncio.wait_for(external_client.models.list(), timeout=_CHECK_TIMEOUT_SECONDS)
+        await asyncio.wait_for(get_llm_client().models.list(), timeout=_CHECK_TIMEOUT_SECONDS)
         return "ok"
     except httpx.HTTPStatusError as exc:
         if exc.response is not None and exc.response.status_code == 429:

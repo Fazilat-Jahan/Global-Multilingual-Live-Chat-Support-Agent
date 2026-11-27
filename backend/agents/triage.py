@@ -5,7 +5,7 @@ from backend.agents.escalation import escalation_agent
 from backend.agents.rag import rag_agent
 from backend.guardrails.input import validate_customer_input
 from backend.guardrails.output import validate_agent_output
-from backend.model_provider import gemini_model
+from backend.model_provider import chat_model
 
 triage_agent = Agent(
     name="Triage Agent",
@@ -63,7 +63,7 @@ directly with a greeting).
 
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
-    model=gemini_model,
+    model=chat_model,
     handoffs=[rag_agent, action_agent, escalation_agent],
     input_guardrails=[validate_customer_input],
     output_guardrails=[validate_agent_output],
