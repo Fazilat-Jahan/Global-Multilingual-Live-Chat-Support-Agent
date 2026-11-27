@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 19
-- **Next chunk:** 19.1
+- **Next chunk:** 19.0
 - **Branch:** phase/19-cleanup-fallback
 
 ## Needs from user (external blockers)
@@ -25,6 +25,7 @@ _None yet. Claude lists here exactly what the user must provide: key, account, D
 
 | Chunk | Status | Commit | Verified by | Notes |
 |---|---|---|---|---|
+| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | todo | | | |
 | 19.1 Baseline & housekeeping | todo | | | |
 | 19.2 Remove Action Agent + order tools | todo | | | |
 | 19.3 Remove verification system | todo | | | |

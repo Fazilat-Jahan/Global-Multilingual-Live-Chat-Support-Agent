@@ -109,6 +109,12 @@ npm run dev                                   # http://localhost:3000  (/widget,
 npm run lint && npx tsc --noEmit && npm run build
 npx playwright test                           # E2E (after 22.6)
 
+# CI (GitHub Actions) — check every PR you open
+gh run list --limit 5
+gh run view <run-id> --log-failed            # read the real error before changing anything
+gh run watch <run-id>                         # wait until green
+pytest backend/tests/ -m "not live_llm"       # what ci.yml runs locally (no API key needed)
+
 # Load test (raise RATE_LIMIT_WS_CONNECTIONS_PER_IP for the run only; see G7)
 python -m backend.tests.load.load_test
 
@@ -217,6 +223,17 @@ Run the phase gate chunk (the last chunk of each phase): all suites, the phase's
 Phases 1–18 are built (summary in `docs/BUILD_HISTORY.md` after 19.1). Work strictly in this order. Each line: **id · what · spec § · Done when**.
 
 ### Phase 19 — Scope cleanup, known fixes, model fallback (spec §0, 6.1, 6.1.1, 7.5, 9.1, 12.1, 13, 19.2, 22.1)
+- **19.0** · **Make CI green and split it (do this first; every later PR depends on it).** Known failure: the `test` job's "Ingest knowledge base" step crashes with `openai.OpenAIError: Missing credentials … OPENAI_API_KEY`. Cause: `backend/model_provider.py` builds `AsyncOpenAI(api_key=GEMINI_API_KEY, base_url=<Gemini OpenAI-compatible URL>)` **at import time**; in CI `GEMINI_API_KEY` is empty, so the openai SDK falls back to `OPENAI_API_KEY` and raises. We use Gemini through its OpenAI-compatible base URL; **no OpenAI key is ever needed.** Do:
+  1. Make every LLM/embedding client **lazy** (built on first use via a cached factory, e.g. `get_llm_client()` / `get_embedding_client()`), so importing any backend module never needs a key. A missing key raises a clear `LLMConfigError("GEMINI_API_KEY is not set")` only when a call is actually made. `validate_required_secrets()` still refuses startup in production. Keep `build_traced_http_client` and existing metrics hooks working.
+  2. Split CI into two workflows:
+     - `.github/workflows/ci.yml` (every push/PR, **no API key needed**): `lint` (ruff check + format), `typecheck` (pyright), `test` (Postgres/Redis/Qdrant services, `alembic upgrade head`, unit + guardrail with coverage ≥ 80%, integration), `frontend` (lint, `tsc --noEmit`, build), `security` (pip-audit). Remove KB ingestion, RAG retrieval tests and live agent tests from it.
+     - `.github/workflows/live-llm.yml`: triggers on `workflow_dispatch` and push/PR, but does real work **only when the `GEMINI_API_KEY` secret is set**. The `secrets` context is not allowed in a job-level `if`, so set `env: GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}` at job level and guard each step with `if: env.GEMINI_API_KEY != ''`. A first step prints "GEMINI_API_KEY not set, skipping live LLM checks" when empty, and the job still succeeds. Runs KB ingestion, `pytest backend/tests/rag/`, `pytest backend/tests/agents/ -m live_llm`, and `python -m evaluation.run_rag_eval`. Quota errors here are `⚠ external`, not failures of the PR gate.
+  3. Tests that need embeddings/LLM but live outside `rag/`/`agents/` get `@pytest.mark.live_llm` and are excluded from `ci.yml` (`-m "not live_llm"`). Register the marker in `pyproject.toml`.
+  4. Add a unit test: with `GEMINI_API_KEY` unset, `import backend.model_provider`, `import backend.rag.ingestion`, `import backend.main` all succeed, and calling the embedding/LLM factory raises `LLMConfigError`.
+  5. Add `19.0` as the first row of the chunk table in `docs/PROGRESS.md` if it is missing. Add to "Needs from user": *"Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI."*
+  6. Commit, push the phase branch, open the PR, and watch it: `gh run list --limit 5`, `gh run view <id> --log-failed`, `gh run watch <id>`. Fix until `ci.yml` is fully green.
+  
+  *Done when:* `ci.yml` run is green on the PR with no secrets; `live-llm.yml` is green when the secret exists or is cleanly skipped when it doesn't; import-without-key test passes; decision recorded in `docs/DECISIONS.md`.
 - **19.1** · Baseline & housekeeping: `git tag v1-with-orders`; move the old CLAUDE.md content to `docs/BUILD_HISTORY.md`; move spec v1.0 to `docs/archive/spec-v1.md` and keep v2.0 at the root; create `docs/DECISIONS.md`; run all non-LLM suites and record the baseline counts in PROGRESS.md · *Done when:* tag exists, files moved, baseline recorded.
 - **19.2** · Remove the Action Agent and order tools; Triage hands off to RAG + Escalation only; update agent instructions (order-tracking questions → RAG); delete/replace related tests and the order cases in `evaluation/routing_cases.json` · §7.1, 7.5 · *Done when:* `grep -ri "action_agent\|order_tools\|lookup_order_status\|check_refund_status"` finds nothing in code/tests; structural test asserts `triage.handoffs == [rag_agent, escalation_agent]`; suites green.
 - **19.3** · Remove the verification system: `auth/verification.py`, `services/verification_service.py`, `tools/verification_tools.py`, `authorize_order_access`/`get_order_owner`, `VERIFICATION_REQUIRED`, `SupportContext.verified_customer_ids` and its Redis hydration, the verification harness and tests. Keep the generic tool-guardrail framework and `mask_emails` · §7.5 · *Done when:* grep for `verify_customer|verified_customer_ids|VERIFICATION_` is clean; suites green.
@@ -287,7 +304,7 @@ Phases 1–18 are built (summary in `docs/BUILD_HISTORY.md` after 19.1). Work st
 ### Phase 26 — Per-client deployment kit (spec §2.1, 22.1, 22.2, 24)
 - **26.1** · `deploy/.env.client.template` (every var in spec §22.1 with comments) and the production secrets validation list exactly as spec §22.2 · *Done when:* test: each missing required var refuses startup in production with a clear log line.
 - **26.2** · `deploy/client-onboarding-runbook.md`, `client-onboarding-checklist.md`, deliverability checklist (SPF/DKIM/DMARC), go-live smoke test script/checklist (spec §24.3), update `README.md`.
-- **26.3** · CI: add Playwright job and frontend `tsc`; confirm branch protection requirements are documented; document multi-service auto-deploy from one `main`.
+- **26.3** · CI: confirm the Playwright job (added in 22.6) runs in `ci.yml` without secrets and the loader size check (24.3) is in `ci.yml`; document the two workflows, branch protection (require `ci.yml` jobs, not `live-llm.yml`), and multi-service auto-deploy from one `main` in README.
 - **26.4** · Provision a fresh "demo" client by following only the runbook. **Requires the user's platform access → `blocked-external`**: prepare everything, then list the exact steps for the user in PROGRESS.md "Needs from user".
 
 ### Phase 27 — Final QA & launch (spec §21, 25 Phase 27, 26)
@@ -362,6 +379,8 @@ A chunk is `done` only when **all** are true:
 - **G13 Free LLM tiers may log prompts.** Never enable a new free provider without noting it in DECISIONS.md and the client's dashboard provider list.
 - **G14 `rate_limit_service.check_session_and_ip`** returns `(allowed, reason, retry_after_seconds)`; keep the tuple contract when extending.
 - **G15 Iframe storage is partitioned per top-level site** in modern browsers. That is desired: each client site gets its own widget session.
+- **G17 No API clients at import time.** Building `AsyncOpenAI(...)` (or any network client) at module import crashes every importer when the key is empty, and with `api_key=None` the openai SDK falls back to `OPENAI_API_KEY` and reports a misleading "Missing credentials" error. Always create clients lazily through a cached factory. The Gemini key + Gemini OpenAI-compatible `base_url` is the correct setup; never add an OpenAI key.
+- **G18 CI has no secrets by default.** `.env` is never pushed. Anything needing `GEMINI_API_KEY` runs only in `live-llm.yml`, which reads the GitHub Actions secret. `ci.yml` must pass with zero secrets.
 - **G16 Brevo free plan = 300 emails/day** (≈150 escalations/day at 2 emails each). Sender must be verified; authenticate the domain (SPF/DKIM/DMARC) for inbox placement.
 
 ---
