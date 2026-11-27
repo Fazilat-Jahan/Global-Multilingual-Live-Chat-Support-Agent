@@ -29,6 +29,20 @@ from backend.services import session_service
 
 logger = logging.getLogger(__name__)
 
+# Spec 9.1 input limits enforced on the conversation (the per-message and
+# per-frame limits live in the WebSocket handler).
+MAX_MESSAGES_PER_CONVERSATION = 200
+MAX_HISTORY_MESSAGES = 50
+CONVERSATION_LIMIT_MESSAGE = (
+    "This conversation has reached its message limit. Please start a new conversation to keep chatting."
+)
+
+
+class ConversationLimitReached(Exception):
+    """Spec 9.1: the conversation already holds MAX_MESSAGES_PER_CONVERSATION
+    messages; it has been closed and the message was not stored."""
+
+
 _AGENT_REGISTRY: dict[str, Agent] = {
     triage_agent.name: triage_agent,
     rag_agent.name: rag_agent,
@@ -107,7 +121,8 @@ def _build_input_history(messages: list, current_user_message_id: str | None) ->
         if current is not None and m.role == "user" and (m is current or m.created_at > current.created_at):
             continue
         history.append({"role": m.role, "content": m.content})
-    return history
+    # Spec 9.1: only the 50 most recent messages are sent to the LLM (FIFO).
+    return history[-MAX_HISTORY_MESSAGES:]
 
 
 async def _get_conversation_id(session_id: str, customer_id: str | None) -> uuid.UUID:
@@ -124,9 +139,17 @@ async def _get_conversation_id(session_id: str, customer_id: str | None) -> uuid
 
 async def persist_user_message(session_id: str, user_message: str, customer_id: str | None = None) -> str:
     """Spec 12.1: commit the user's message before message_received is sent.
-    Returns the persisted Message id. Emails are masked (rule 13)."""
+    Returns the persisted Message id. Emails are masked (rule 13).
+
+    Raises ConversationLimitReached (after closing the conversation) when it
+    already holds MAX_MESSAGES_PER_CONVERSATION messages (spec 9.1).
+    """
     conversation_id = await _get_conversation_id(session_id, customer_id)
     async with AsyncSessionLocal() as db:
+        if await repository.count_messages(db, conversation_id) >= MAX_MESSAGES_PER_CONVERSATION:
+            await repository.update_conversation(db, conversation_id, status=ConversationStatus.CLOSED)
+            logger.info("Conversation %s reached the message limit; closed", conversation_id)
+            raise ConversationLimitReached
         logger.info("Postgres add_message (user) starting (conversation=%s)", conversation_id)
         message = await repository.add_message(db, conversation_id, role="user", content=mask_emails(user_message))
         logger.info("Postgres add_message (user) completed (conversation=%s)", conversation_id)

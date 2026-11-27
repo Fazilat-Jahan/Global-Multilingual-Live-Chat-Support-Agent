@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     rate_limit_ws_connections_per_ip: int = 5
     rate_limit_enabled: bool = True
 
+    # Spec 22.1: max open WebSocket connections per process; the handler
+    # closes extra connections with code 1013 ("try again later").
+    max_concurrent_ws: int = 1000
+
     # Data retention (Phase 8, spec 16.1)
     retention_messages_days: int = 90
     retention_tickets_days: int = 365

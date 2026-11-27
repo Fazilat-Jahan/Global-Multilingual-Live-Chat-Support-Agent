@@ -42,7 +42,13 @@ from backend.guardrails.security import RATE_LIMIT_MESSAGE, SAFE_ERROR_MESSAGE
 from backend.observability import metrics
 from backend.observability.logging_config import bind_trace_context, clear_trace_context
 from backend.services import rate_limit_service
-from backend.services.conversation_service import persist_error_reply, persist_user_message, stream_message
+from backend.services.conversation_service import (
+    CONVERSATION_LIMIT_MESSAGE,
+    ConversationLimitReached,
+    persist_error_reply,
+    persist_user_message,
+    stream_message,
+)
 from backend.websocket.connection_manager import heartbeat_loop, manager
 from backend.websocket.events import (
     CANCEL_REQUEST,
@@ -61,6 +67,19 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 router = APIRouter()
+
+# Spec 9.1 input limits, enforced here before anything is stored or any LLM
+# call is made. (Per-conversation and history limits: conversation_service.)
+MAX_MESSAGE_CHARS = 2000
+MAX_FRAME_BYTES = 8 * 1024
+_ATTACHMENT_KEYS = ("attachments", "attachment", "files", "file", "image", "images")
+MESSAGE_TOO_LONG_MESSAGE = (
+    f"Your message is too long. Please keep it under {MAX_MESSAGE_CHARS} characters, or split it into parts."
+)
+FRAME_TOO_LARGE_MESSAGE = "That message was too large to process."
+ATTACHMENTS_NOT_SUPPORTED_MESSAGE = (
+    "Attachments aren't supported in this chat. Please describe the issue in text instead."
+)
 
 # One processing task per session_id, independent of any single WebSocket
 # connection object — reused across a reconnect rather than recreated, so an
@@ -231,6 +250,15 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
         await websocket.close(code=4401, reason="invalid or expired session token")
         return
 
+    # Spec 22.1 MAX_CONCURRENT_WS: protect the process from too many open
+    # sockets. Accept-then-close so the client actually sees code 1013
+    # ("try again later") instead of a bare HTTP 403.
+    if manager.active_count >= settings.max_concurrent_ws:
+        logger.warning("Rejecting WebSocket: MAX_CONCURRENT_WS (%d) reached", settings.max_concurrent_ws)
+        await websocket.accept()
+        await websocket.close(code=1013, reason="server busy, try again later")
+        return
+
     # Spec 13.1: max 5 concurrent WebSocket connections per IP. Checked
     # before accept() so an over-limit client gets a clean refusal instead
     # of an accepted-then-immediately-closed socket. websocket.client is
@@ -275,6 +303,11 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
             raw = await websocket.receive_text()
             state.touch()
 
+            # Spec 9.1: frames over 8 KB are rejected before parsing.
+            if len(raw.encode("utf-8")) > MAX_FRAME_BYTES:
+                await websocket.send_json(build_event(ERROR, message=FRAME_TOO_LARGE_MESSAGE, code="FRAME_TOO_LARGE"))
+                continue
+
             try:
                 data = json.loads(raw)
             except json.JSONDecodeError:
@@ -288,7 +321,15 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
 
             if message_type == USER_MESSAGE:
                 message_id = data.get("message_id") or str(uuid.uuid4())
-                content = str(data.get("content") or "").strip()
+                raw_content = data.get("content")
+                # Spec 9.1: attachments are not supported — rejected with an
+                # explanation (also any non-text content payload).
+                if any(key in data for key in _ATTACHMENT_KEYS) or not isinstance(raw_content, str | None):
+                    await websocket.send_json(
+                        build_event(ERROR, message=ATTACHMENTS_NOT_SUPPORTED_MESSAGE, code="ATTACHMENTS_NOT_SUPPORTED")
+                    )
+                    continue
+                content = (raw_content or "").strip()
                 logger.info(
                     "Received user_message for session %s (message_id=%s, length=%d)",
                     session_id,
@@ -304,6 +345,13 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
                     await websocket.send_json(build_event(ERROR, message="Empty message."))
                     continue
 
+                # Spec 9.1: single message max 2,000 characters.
+                if len(content) > MAX_MESSAGE_CHARS:
+                    await websocket.send_json(
+                        build_event(ERROR, message=MESSAGE_TOO_LONG_MESSAGE, code="MESSAGE_TOO_LONG")
+                    )
+                    continue
+
                 # Spec 12.4: if the queue is full, send QUEUE_FULL error.
                 queue_full_event = build_event(
                     ERROR,
@@ -317,6 +365,13 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
                 # Spec 12.1: commit the user message BEFORE message_received.
                 try:
                     persisted_id = await persist_user_message(session_id, content)
+                except ConversationLimitReached:
+                    # Spec 9.1: 200 messages per conversation — auto-closed;
+                    # the customer is asked to start a new conversation.
+                    await websocket.send_json(
+                        build_event(ERROR, message=CONVERSATION_LIMIT_MESSAGE, code="CONVERSATION_LIMIT_REACHED")
+                    )
+                    continue
                 except Exception:
                     logger.exception("Could not persist user message for session %s", session_id)
                     await websocket.send_json(build_event(ERROR, message=SAFE_ERROR_MESSAGE))

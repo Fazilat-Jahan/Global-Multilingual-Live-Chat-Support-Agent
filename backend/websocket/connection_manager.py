@@ -70,6 +70,11 @@ class ConnectionManager:
     def get(self, session_id: str) -> ConnectionState | None:
         return self._connections.get(session_id)
 
+    @property
+    def active_count(self) -> int:
+        """Open connections in this process (spec 22.1 MAX_CONCURRENT_WS)."""
+        return len(self._connections)
+
 
 manager = ConnectionManager()
 

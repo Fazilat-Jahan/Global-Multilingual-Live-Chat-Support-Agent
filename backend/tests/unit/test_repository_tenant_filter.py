@@ -26,6 +26,9 @@ class _Result:
     def scalar_one_or_none(self) -> None:
         return None
 
+    def scalar_one(self) -> int:
+        return 0
+
     def scalars(self) -> "_Result":
         return self
 

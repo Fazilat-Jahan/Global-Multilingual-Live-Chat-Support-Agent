@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
@@ -63,6 +63,16 @@ async def get_messages(db: AsyncSession, conversation_id: uuid.UUID) -> list[Mes
         .order_by(Message.created_at)
     )
     return list(result.scalars().all())
+
+
+async def count_messages(db: AsyncSession, conversation_id: uuid.UUID) -> int:
+    """User + assistant messages stored for one conversation (spec 9.1)."""
+    result = await db.execute(
+        select(func.count())
+        .select_from(Message)
+        .where(Message.conversation_id == conversation_id, Message.tenant_id == _settings.tenant_id)
+    )
+    return int(result.scalar_one())
 
 
 async def add_message(

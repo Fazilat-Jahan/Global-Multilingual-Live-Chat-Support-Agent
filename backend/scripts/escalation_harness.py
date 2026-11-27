@@ -1,6 +1,7 @@
 """Phase 7 manual verification: drives a real escalation over the live
-WebSocket, then checks the resulting Ticket row in Postgres and the
-/tickets API. Requires `uvicorn backend.main:app` running locally.
+WebSocket, then checks the resulting Ticket row in Postgres (the public
+/tickets API was removed in 19.8; staff ticket endpoints arrive in 21.3).
+Requires `uvicorn backend.main:app` running locally.
 
 Run with: python -m backend.scripts.escalation_harness
 """
@@ -8,7 +9,6 @@ Run with: python -m backend.scripts.escalation_harness
 import asyncio
 import uuid
 
-import httpx
 import websockets
 
 from backend.db import repository
@@ -70,21 +70,6 @@ async def main() -> None:
         ticket = matching[0]
         print(f"ticket: id={ticket.ticket_id} status={ticket.status} priority={ticket.priority} reason={ticket.reason}")
     print("PASS — conversation marked ESCALATED and ticket persisted\n")
-
-    print("=== 3. Verify /tickets API surfaces it ===")
-    async with httpx.AsyncClient() as client:
-        response = await client.get(f"{API_URL}/tickets/{ticket.ticket_id}")
-        response.raise_for_status()
-        body = response.json()
-        print(f"GET /tickets/{ticket.ticket_id} -> {body}")
-        assert body["ticket_id"] == ticket.ticket_id
-        assert body["status"] == "OPEN"
-
-        response = await client.get(f"{API_URL}/tickets")
-        response.raise_for_status()
-        listing = response.json()
-        assert any(t["ticket_id"] == ticket.ticket_id for t in listing)
-    print("PASS — ticket visible via internal API\n")
 
     print("ALL PHASE 7 CHECKS PASSED")
 

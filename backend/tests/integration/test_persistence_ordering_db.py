@@ -10,7 +10,7 @@ import pytest
 
 from backend.agents.triage import triage_agent
 from backend.db import repository
-from backend.db.connection import AsyncSessionLocal
+from backend.db.connection import AsyncSessionLocal, engine
 from backend.guardrails.runner import StreamEvent, TurnOutcome
 from backend.guardrails.security import SAFE_ERROR_MESSAGE
 from backend.services import conversation_service
@@ -29,6 +29,14 @@ async def _rows(session_id: str) -> list:
     async with AsyncSessionLocal() as db:
         conversation = await repository.get_or_create_conversation(db, session_id)
         return await repository.get_messages(db, conversation.id)
+
+
+@pytest.fixture(autouse=True)
+async def _dispose_engine_after():
+    """G4: pooled connections opened on this test's loop must not leak into
+    later TestClient-based tests, which run the app on a different loop."""
+    yield
+    await engine.dispose()
 
 
 @pytest.mark.asyncio
