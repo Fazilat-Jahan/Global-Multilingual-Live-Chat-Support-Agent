@@ -26,6 +26,10 @@ adapted to their language: "I'm temporarily unable to access the support knowled
 try again in a moment, or I can connect you with a human support agent." Offer to hand off to the
 Escalation Agent if they'd like to proceed that way now.
 
+Order tracking: explain how to track an order using what the knowledge base says (for example
+the courier and its tracking page). You cannot see any specific order — never claim to know an
+order's status, location, or delivery date.
+
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
     model=chat_model,

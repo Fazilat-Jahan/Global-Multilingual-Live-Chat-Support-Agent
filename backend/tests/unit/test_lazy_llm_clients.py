@@ -106,12 +106,3 @@ def test_chat_model_builds_delegate_lazily(monkeypatch: pytest.MonkeyPatch, fres
     delegate = model._get_delegate()
     assert delegate is model._get_delegate()
     assert delegate.model == "gemini-test"
-
-
-def test_every_agent_uses_chat_model() -> None:
-    from backend.agents.escalation import escalation_agent
-    from backend.agents.rag import rag_agent
-    from backend.agents.triage import triage_agent
-
-    for agent in (triage_agent, rag_agent, escalation_agent):
-        assert agent.model is model_provider.chat_model

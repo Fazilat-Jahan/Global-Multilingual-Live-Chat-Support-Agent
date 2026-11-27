@@ -16,7 +16,6 @@ from dataclasses import dataclass
 
 from agents import Agent
 
-from backend.agents.action import action_agent
 from backend.agents.escalation import escalation_agent
 from backend.agents.rag import rag_agent
 from backend.agents.triage import triage_agent
@@ -26,14 +25,13 @@ from backend.db.models import Conversation, ConversationStatus
 from backend.guardrails.context import SupportContext
 from backend.guardrails.runner import StreamEvent, TurnOutcome, run_turn, stream_turn
 from backend.guardrails.security import detect_language, mask_emails
-from backend.services import session_service, verification_service
+from backend.services import session_service
 
 logger = logging.getLogger(__name__)
 
 _AGENT_REGISTRY: dict[str, Agent] = {
     triage_agent.name: triage_agent,
     rag_agent.name: rag_agent,
-    action_agent.name: action_agent,
     escalation_agent.name: escalation_agent,
 }
 
@@ -92,25 +90,21 @@ async def load_or_create(session_id: str, customer_id: str | None = None) -> Con
 
 
 async def _build_support_context(session_id: str, customer_id: str | None, conversation_id: str) -> SupportContext:
-    """SupportContext for a new turn, seeded with the session's spec 4.1
-    verified-customer set so protected tools' guardrails can enforce
-    verification without a Redis round trip per tool call."""
-    verified_customer_ids = await verification_service.get_verified_customer_ids(session_id)
+    """SupportContext for a new turn (never sent to the LLM)."""
     logger.info("Support context built for session %s", session_id)
     return SupportContext(
         session_id=session_id,
         customer_id=customer_id,
         conversation_id=conversation_id,
-        verified_customer_ids=verified_customer_ids,
     )
 
 
 async def record_turn(conversation: Conversation, user_message: str, outcome: TurnOutcome) -> None:
     logger.info("record_turn starting (conversation=%s)", conversation.id)
     async with AsyncSessionLocal() as db:
-        # Spec 4.1: the verification email is passed to the verification tool
-        # live but never stored in durable conversation history — mask email
-        # addresses out of both sides of the persisted turn.
+        # Spec 16 / CLAUDE.md §5 rule 13: customer emails never live in
+        # messages.content (only on the ticket) — mask email addresses out of
+        # both sides of the persisted turn.
         logger.info("Postgres add_message (user) starting (conversation=%s)", conversation.id)
         await repository.add_message(db, conversation.id, role="user", content=mask_emails(user_message))
         logger.info("Postgres add_message (user) completed (conversation=%s)", conversation.id)

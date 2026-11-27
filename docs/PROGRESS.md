@@ -28,8 +28,8 @@
 |---|---|---|---|---|
 | 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | blocked-external (code done) | 83a660e | local CI-equivalent (no .env, GEMINI_API_KEY=""): `ruff check`+`format --check`, `pyright backend/` 0 errors, `pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" --cov --cov-fail-under=80` 215 passed 93.6%, `pytest backend/tests/integration/ -m "not live_llm"` 30 passed, `npx tsc --noEmit` clean | code + local verification done; GitHub Actions run/PR blocked: no push credentials (see Needs from user). live-llm.yml skip path unverified on GitHub |
 | 19.1 Baseline & housekeeping | done | (this commit) | `git tag -n v1-with-orders` → 3cacce2; `wc -l docs/BUILD_HISTORY.md docs/archive/spec-v1.md`; baseline table above | v1 CLAUDE.md from 25b2636 → BUILD_HISTORY.md; spec v1.0 from e5827e6 → docs/archive/spec-v1.md; DECISIONS.md created in 19.0 |
-| 19.2 Remove Action Agent + order tools | todo | | | |
-| 19.3 Remove verification system | todo | | | |
+| 19.2 Remove Action Agent + order tools | done | (this commit) | `ruff check`/`format --check`, `pyright backend/` 0 errors, CI-equivalent `pytest unit+guardrails -m "not live_llm" --cov` 178 passed 92.4%, integration 30 passed; grep `action_agent\|order_tools\|lookup_order_status\|check_refund_status` and `verify_customer\|verified_customer_ids\|VERIFICATION_` over backend/evaluation/frontend src → no hits; `test_agent_structure.py` asserts `triage.handoffs == [rag_agent, escalation_agent]` | Triage per spec §7.1 (order tracking → RAG); RAG never claims an order's status; see D-003 |
+| 19.3 Remove verification system | done | (same commit as 19.2) | see 19.2 row | D-003; live routing eval `⚠ external` (free-tier quota) |
 | 19.4 Persistence ordering fix | todo | | | |
 | 19.5 Config fixes (ENVIRONMENT, MODEL_NAME, DATABASE_URL_DIRECT, single migration) | todo | | | |
 | 19.6 Rate-limit in-memory fallback | todo | | | |

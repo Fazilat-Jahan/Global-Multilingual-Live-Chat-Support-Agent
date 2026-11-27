@@ -12,3 +12,8 @@
 - **Context:** the single CI workflow mixed the PR gate with KB ingestion, RAG retrieval and live agent tests that need a Gemini key and free-tier quota.
 - **Decision:** `ci.yml` runs lint, typecheck, test (migrations, unit+guardrail with ≥ 80% coverage, integration, all `-m "not live_llm"`), frontend (lint, `tsc --noEmit`, build) and security, with zero secrets. `live-llm.yml` exposes `secrets.GEMINI_API_KEY` as job env and guards every step with `if: env.GEMINI_API_KEY != ''`, printing a skip notice otherwise. Tests in `backend/tests/agents/` and `backend/tests/rag/` are auto-marked `live_llm` by a directory `conftest.py`; other live tests carry `@pytest.mark.live_llm` explicitly. Marker registered in `pyproject.toml`.
 - **Consequences:** only `ci.yml` jobs should be required by branch protection. Both workflows also run on pushes to `phase/**` so phase branches get feedback before a PR exists.
+
+## D-003 Chunks 19.2 and 19.3 committed together [19.2, 19.3]
+- **Context:** the order tools were guarded by `authorize_order_access`, which is the verification system; `test_verification.py` imported `lookup_order_status`. Removing either alone leaves the suite red.
+- **Decision:** one commit removes the Action Agent, order tools, and the whole verification system (incl. `auth/authorization.py`, whose only content was the mock order-owner map). Kept: the tool-guardrail framework (`validate_ticket_input`) and `mask_emails`; the PII-masking persistence test is renamed `test_pii_masking_persistence.py`. Routing eval's order cases became "track my order → RAG Agent" cases.
+- **Consequences:** old conversations whose last agent was "Action Agent" resume on Triage (registry fallback). README still describes v1 scope; it is rewritten in 26.2.

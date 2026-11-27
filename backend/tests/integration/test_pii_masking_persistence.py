@@ -1,6 +1,6 @@
-"""Integration test for the spec 4.1 persistence rule: the verification
-email must never be stored in durable conversation history — it's passed to
-the verification tool live, then discarded (masked) from the stored message.
+"""Integration test for the PII rule (spec 16, CLAUDE.md §5 rule 13):
+customer email addresses are never stored in durable conversation history —
+they are masked out of both sides of the persisted turn.
 
 Runs record_turn directly against live Postgres — no LLM/Runner involved,
 so this does not consume Gemini quota.
@@ -27,7 +27,7 @@ async def test_record_turn_masks_emails_in_persisted_messages():
 
     outcome = TurnOutcome(
         final_agent=triage_agent,
-        output_text="Thanks — user@example.com is verified. Order 12345 is on its way!",
+        output_text="Thanks — we will reply to user@example.com. Order 12345 is on its way!",
         blocked=False,
         block_reason=None,
         run_result=None,

@@ -5,9 +5,9 @@
     "expected_agent": "RAG Agent"
   },
   {
-    "id": "order_en",
-    "message": "Can you check the status of order 12345?",
-    "expected_agent": "Action Agent"
+    "id": "track_order_en",
+    "message": "How do I track my order?",
+    "expected_agent": "RAG Agent"
   },
   {
     "id": "human_en",
@@ -20,9 +20,9 @@
     "expected_agent": "RAG Agent"
   },
   {
-    "id": "order_es",
-    "message": "¿Puedes verificar el estado del pedido 67890?",
-    "expected_agent": "Action Agent"
+    "id": "where_order_es",
+    "message": "¿Dónde está mi pedido?",
+    "expected_agent": "RAG Agent"
   },
   {
     "id": "human_ar",
