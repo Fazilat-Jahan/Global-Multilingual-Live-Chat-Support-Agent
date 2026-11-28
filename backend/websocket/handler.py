@@ -119,7 +119,9 @@ async def _forward_turn(session_id: str, content: str, queue, user_message_id: s
     event_count = 0
     final_agent: str | None = None
     try:
-        async for event in stream_message(session_id, content, user_message_id=user_message_id):
+        state = manager.get(session_id)
+        client_ip = state.websocket.client.host if state and state.websocket.client else None
+        async for event in stream_message(session_id, content, user_message_id=user_message_id, client_ip=client_ip):
             event_count += 1
             if queue.cancel_requested:
                 logger.info("Turn cancelled for session %s after %d events", session_id, event_count)

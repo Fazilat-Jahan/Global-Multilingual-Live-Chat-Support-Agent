@@ -5,32 +5,32 @@ import json
 
 from agents import ToolGuardrailFunctionOutput, ToolInputGuardrailData, tool_input_guardrail
 
-_VALID_PRIORITIES = {"low", "normal", "high"}
+from backend.config import get_settings
+from backend.guardrails.ticket_input import InvalidEmail, clean_text, validate_customer_email
 
 
 def _parse_args(data: ToolInputGuardrailData) -> dict:
     try:
-        return json.loads(data.context.tool_arguments)
+        parsed = json.loads(data.context.tool_arguments)
     except (json.JSONDecodeError, TypeError):
         return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 @tool_input_guardrail
-def validate_ticket_input(data: ToolInputGuardrailData) -> ToolGuardrailFunctionOutput:
-    """Business-rule + input validation for create_support_ticket: valid
-    priority, non-empty reason/summary."""
+async def validate_ticket_input(data: ToolInputGuardrailData) -> ToolGuardrailFunctionOutput:
+    """Spec 7.3 step 1 / 8: before create_support_ticket runs, the
+    customer's email must pass syntax + domain deliverability checks
+    (DNS lookup, EMAIL_CHECK_DELIVERABILITY) and the issue must be present.
+    Rejections are structured results the agent knows how to handle.
+    Other fields are normalized in the tool body (ticket_input)."""
     args = _parse_args(data)
-    reason = str(args.get("reason", "")).strip()
-    summary = str(args.get("summary", "")).strip()
-    priority = str(args.get("priority", "normal")).strip().lower()
-
-    if not reason or not summary:
-        return ToolGuardrailFunctionOutput.reject_content(
-            "A support ticket needs both a reason and a summary — please include the details "
-            "of the customer's issue before creating the ticket."
+    try:
+        await validate_customer_email(
+            args.get("customer_email"), check_deliverability=get_settings().email_check_deliverability
         )
-
-    if priority not in _VALID_PRIORITIES:
-        return ToolGuardrailFunctionOutput.reject_content(f"Priority must be one of {sorted(_VALID_PRIORITIES)}.")
-
+    except InvalidEmail:
+        return ToolGuardrailFunctionOutput.reject_content("TICKET_INVALID_EMAIL")
+    if not clean_text(args.get("issue_description"), 10) and not clean_text(args.get("summary_for_staff"), 10):
+        return ToolGuardrailFunctionOutput.reject_content("TICKET_MISSING_ISSUE")
     return ToolGuardrailFunctionOutput.allow()

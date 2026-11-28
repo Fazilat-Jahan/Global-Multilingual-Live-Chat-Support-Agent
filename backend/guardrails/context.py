@@ -18,3 +18,8 @@ class SupportContext:
     # turn, so guardrails can compare the user's current-turn language
     # against the agent's response language.
     latest_user_message: str = ""
+    # Client IP of the WebSocket connection (ticket abuse limits, spec 13).
+    client_ip: str | None = None
+    # Set by create_support_ticket so the WS `escalation` event can carry
+    # the ticket number (spec 12).
+    escalation_ticket_number: str | None = None

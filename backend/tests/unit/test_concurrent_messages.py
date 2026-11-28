@@ -146,7 +146,7 @@ class TestQueueManagement:
 # =========================================================================
 
 
-async def _mock_stream(session_id, content, customer_id=None, user_message_id=None):
+async def _mock_stream(session_id, content, customer_id=None, user_message_id=None, client_ip=None):
     """Minimal stream_message replacement: yields one delta + completed."""
     from backend.agents.triage import triage_agent
     from backend.guardrails.runner import StreamEvent, TurnOutcome

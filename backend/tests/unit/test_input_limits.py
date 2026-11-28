@@ -19,7 +19,7 @@ from backend.websocket import handler
 from backend.websocket.message_queue import remove_queue
 
 
-async def _ok_stream(session_id, content, customer_id=None, user_message_id=None):
+async def _ok_stream(session_id, content, customer_id=None, user_message_id=None, client_ip=None):
     yield StreamEvent("response_completed", {"agent": triage_agent.name, "text": "ok", "message_id": "a1"})
     yield StreamEvent("outcome", {"outcome": TurnOutcome(triage_agent, "ok", False, None, None)})
 

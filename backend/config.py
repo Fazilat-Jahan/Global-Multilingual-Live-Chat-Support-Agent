@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     escalation_email_to: str = ""
+    # Spec 7.3: validate the customer's email domain via DNS (MX/A lookup).
+    email_check_deliverability: bool = True
     slack_webhook_url: str = ""
 
     # Rate limiting (Redis-backed fixed window; Phase 8, spec 13.1)

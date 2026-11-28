@@ -42,7 +42,7 @@ def test_multilingual_rule_is_verbatim_in_every_customer_facing_agent() -> None:
 
 def test_agents_expose_only_their_spec_tools() -> None:
     """Spec §7.5: order lookup/refund tools are gone; the only tools are KB
-    search (RAG) and ticket creation/notification (Escalation)."""
+    search (RAG) and ticket creation (Escalation)."""
     assert [tool.name for tool in triage_agent.tools] == []
     assert [tool.name for tool in rag_agent.tools] == ["search_knowledge_base"]
-    assert {tool.name for tool in escalation_agent.tools} == {"create_support_ticket", "notify_human_team"}
+    assert [tool.name for tool in escalation_agent.tools] == ["create_support_ticket"]

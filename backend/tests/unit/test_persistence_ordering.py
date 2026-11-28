@@ -142,7 +142,7 @@ def test_input_history_without_current_id_keeps_everything():
     assert len(conversation_service._build_input_history(messages, None)) == 2
 
 
-async def _mock_stream(session_id, content, customer_id=None, user_message_id=None):
+async def _mock_stream(session_id, content, customer_id=None, user_message_id=None, client_ip=None):
     yield StreamEvent(
         "response_completed", {"agent": triage_agent.name, "text": "ok", "message_id": ASSISTANT_MESSAGE_ID}
     )
@@ -154,7 +154,7 @@ async def test_handler_commits_user_message_before_message_received():
     persist = AsyncMock(return_value="persisted-user-id")
     seen_ids: list[str | None] = []
 
-    async def recording_stream(session_id, content, customer_id=None, user_message_id=None):
+    async def recording_stream(session_id, content, customer_id=None, user_message_id=None, client_ip=None):
         seen_ids.append(user_message_id)
         async for event in _mock_stream(session_id, content):
             yield event
@@ -227,3 +227,26 @@ async def test_handler_persists_error_reply_before_terminal_error_event():
             assert "boom" not in str(event)
     remove_queue(sid)
     assert order == ["persist:error", "send:error"]
+
+
+@pytest.mark.asyncio
+async def test_handler_passes_client_ip_to_the_turn():
+    seen: list[str | None] = []
+
+    async def recording_stream(session_id, content, customer_id=None, user_message_id=None, client_ip=None):
+        seen.append(client_ip)
+        async for event in _mock_stream(session_id, content):
+            yield event
+
+    with (
+        patch("backend.websocket.handler.persist_user_message", AsyncMock(return_value="u1")),
+        patch("backend.websocket.handler.stream_message", side_effect=recording_stream),
+    ):
+        with TestClient(app) as client, client.websocket_connect("/ws/chat") as ws:
+            sid = ws.receive_json()["session_id"]
+            ws.send_json({"type": "user_message", "message_id": "m1", "content": "hello"})
+            event = ws.receive_json()
+            while event["type"] != "response_completed":
+                event = ws.receive_json()
+    remove_queue(sid)
+    assert seen == ["testclient"]

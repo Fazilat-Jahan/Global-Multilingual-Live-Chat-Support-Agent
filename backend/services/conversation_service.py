@@ -157,13 +157,16 @@ async def persist_user_message(session_id: str, user_message: str, customer_id: 
     return str(message.id)
 
 
-async def _build_support_context(session_id: str, customer_id: str | None, conversation_id: str) -> SupportContext:
+async def _build_support_context(
+    session_id: str, customer_id: str | None, conversation_id: str, client_ip: str | None = None
+) -> SupportContext:
     """SupportContext for a new turn (never sent to the LLM)."""
     logger.info("Support context built for session %s", session_id)
     return SupportContext(
         session_id=session_id,
         customer_id=customer_id,
         conversation_id=conversation_id,
+        client_ip=client_ip,
     )
 
 
@@ -270,6 +273,7 @@ async def stream_message(
     user_message: str,
     customer_id: str | None = None,
     user_message_id: str | None = None,
+    client_ip: str | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """Streaming counterpart to handle_message() — what the WebSocket
     handler uses. Yields protocol-shaped StreamEvents as the turn runs.
@@ -283,7 +287,9 @@ async def stream_message(
     if user_message_id is None:
         user_message_id = await persist_user_message(session_id, user_message, customer_id)
     session = await load_or_create(session_id, customer_id, current_user_message_id=user_message_id)
-    support_context = await _build_support_context(session_id, customer_id, str(session.conversation.id))
+    support_context = await _build_support_context(
+        session_id, customer_id, str(session.conversation.id), client_ip=client_ip
+    )
 
     logger.info("Handing off to agent runner for session %s (agent=%s)", session_id, session.resume_agent.name)
     outcome: TurnOutcome | None = None

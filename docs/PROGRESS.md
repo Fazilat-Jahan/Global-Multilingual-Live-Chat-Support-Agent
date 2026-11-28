@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 20 (Phase 19 PR #1 open, `ci.yml` green)
-- **Next chunk:** 20.3
+- **Next chunk:** 20.4
 - **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
@@ -60,7 +60,7 @@
 | 19.15 Phase 19 gate | done (⚠ external live items; PR blocked) | (this commit) | see "Phase 19 acceptance" below | degraded message translated (en/es/fr/ar/ur/hi; native review in 27.4); `.env.example` has EMBEDDING_* |
 | 20.1 Ticket model changes + migration | done | (this commit) | local Postgres: `alembic upgrade head` → `downgrade -1` → `upgrade head` → `b7e2d4f1a9c3 (head)`; `integration/test_ticket_v2_migration.py` seeds v1 rows at `a1f3c9e2b7d4`, upgrades (number by creation order, email reference → `customer_email`, non-email dropped, `HIGH`→`high`, unknown→`normal`, `assigned_to` NULL, NULL→`PENDING`) and downgrades (v1 columns restored); `test_ticket_model.py`; CI-equivalent unit+guardrails 375 passed 93.0%, integration 38 passed; pyright 0 | D-016 |
 | 20.2 ticket_service, duplicates, ticket limits | done | (this commit) | `integration/test_ticket_service.py` (7, real Postgres+Redis: create + conversation ESCALATED, duplicate returns existing, session 2/24 h, IP 5/h, email 3/24 h case-insensitive, rate-limited result carries latest number, no email in Redis keys); `test_ticket_service_unit.py` (8, fake session, Redis down: transaction order, duplicate skips limits, each limit); CI-equivalent unit+guardrails 387 passed 93.3%, integration 45 passed; pyright 0 | D-017 |
-| 20.3 create_support_ticket tool + guardrail | todo | | | |
+| 20.3 create_support_ticket tool + guardrail | done | (this commit) | `test_support_tools.py` (34: every result string, language allowlist, priority enum, length bounds, HTML/control stripping, guardrail rejects invalid/injected emails incl. comma lists and CRLF `Bcc:`, deliverability flag reaches email-validator, schema has no recipient/body params, injection text cannot change recipient); `guardrails/test_tool_guardrails.py` (5); handler passes client IP; CI-equivalent unit+guardrails 417 passed 93.8%, integration 45 passed; pyright 0 | D-018; new dep email-validator |
 | 20.4 Escalation Agent instructions + WS ticket_number | todo | | | |
 | 20.5 SMTP transport + customer templates (7 langs) | todo | | | |
 | 20.6 Team email + Slack + reconciliation | todo | | | |
