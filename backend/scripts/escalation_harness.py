@@ -52,8 +52,8 @@ async def main() -> None:
 
         final_text = next(e["text"] for e in events if e["type"] == "response_completed")
         print(f"Final agent reply: {final_text}")
-        assert any(kw in final_text for kw in ("email", "Email", "WhatsApp")), (
-            "expected the customer-facing message to reference Email/WhatsApp follow-up"
+        assert any(kw in final_text for kw in ("email", "Email")), (
+            "expected the customer-facing message to reference email follow-up"
         )
         print("PASS — escalation flow ran end to end over the WebSocket\n")
 

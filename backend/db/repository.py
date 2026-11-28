@@ -117,7 +117,12 @@ async def update_conversation(
     conversation = await get_conversation_by_id(db, conversation_id)
     if conversation is None:
         return
-    if status is not None:
+    # An escalated conversation stays ESCALATED while the customer keeps
+    # chatting (spec 7.3: the chat remains usable after escalation).
+    keep_escalated = status == ConversationStatus.WAITING_FOR_USER and (
+        conversation.status == ConversationStatus.ESCALATED
+    )
+    if status is not None and not keep_escalated:
         conversation.status = status
         metrics.conversations_total.labels(status=status.value).inc()
     if detected_language is not None:

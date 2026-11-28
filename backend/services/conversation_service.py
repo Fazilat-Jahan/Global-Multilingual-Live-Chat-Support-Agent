@@ -205,18 +205,14 @@ async def record_assistant_reply(conversation: Conversation, user_message: str, 
             logger.info("record_assistant_reply completed early (blocked, conversation=%s)", conversation.id)
             return message_id
 
-        detected_language = detect_language(user_message)
-        if outcome.final_agent.name == escalation_agent.name:
-            await repository.mark_escalated(db, conversation.id)
-            if detected_language:
-                await repository.update_conversation(db, conversation.id, detected_language=detected_language)
-        else:
-            await repository.update_conversation(
-                db,
-                conversation.id,
-                status=ConversationStatus.WAITING_FOR_USER,
-                detected_language=detected_language,
-            )
+        # ESCALATED is set by ticket_service when a ticket is created (spec
+        # 7.3 step 8); update_conversation never downgrades it.
+        await repository.update_conversation(
+            db,
+            conversation.id,
+            status=ConversationStatus.WAITING_FOR_USER,
+            detected_language=detect_language(user_message),
+        )
     logger.info("record_assistant_reply completed (conversation=%s)", conversation.id)
     return message_id
 

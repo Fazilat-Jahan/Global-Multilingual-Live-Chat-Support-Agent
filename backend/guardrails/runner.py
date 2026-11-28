@@ -339,8 +339,10 @@ async def stream_turn(
 
     yield StreamEvent("response_completed", {"agent": final_agent.name, "text": final_text})
 
-    if final_agent.name == "Escalation Agent":
-        metrics.escalations_total.labels(reason="agent_handoff").inc()
-        yield StreamEvent("escalation", {"agent": final_agent.name})
+    # Spec 12: `escalation` is sent when this turn created (or found) a
+    # ticket, carrying its number; the client shows the EscalationCard.
+    if context.escalation_ticket_number:
+        metrics.escalations_total.labels(reason="ticket").inc()
+        yield StreamEvent("escalation", {"agent": final_agent.name, "ticket_number": context.escalation_ticket_number})
 
     yield StreamEvent("outcome", {"outcome": TurnOutcome(final_agent, final_text, False, None, result)})

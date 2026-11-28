@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     escalation_email_to: str = ""
+    # Spec 7.3 / 17: the client's real support inbox (Reply-To on customer
+    # emails; offered in chat after 2 invalid email attempts).
+    support_reply_to: str = ""
     # Spec 7.3: validate the customer's email domain via DNS (MX/A lookup).
     email_check_deliverability: bool = True
     slack_webhook_url: str = ""

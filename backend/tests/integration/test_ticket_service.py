@@ -134,3 +134,17 @@ async def test_rate_limited_result_carries_the_existing_ticket_number():
 async def test_customer_email_is_not_in_redis_keys():
     assert "@" not in ticket_service._email_key("Someone@Example.com")
     assert ticket_service._email_key("Someone@Example.com") == ticket_service._email_key("someone@example.com")
+
+
+@pytest.mark.asyncio
+async def test_conversation_stays_escalated_when_customer_keeps_chatting():
+    session_id, conversation_id = await _conversation()
+    await ticket_service.create_ticket(_request(session_id, conversation_id))
+    async with AsyncSessionLocal() as db:
+        await repository.update_conversation(
+            db, conversation_id, status=ConversationStatus.WAITING_FOR_USER, detected_language="en"
+        )
+        conversation = await repository.get_conversation_by_id(db, conversation_id)
+    assert conversation is not None
+    assert conversation.status == ConversationStatus.ESCALATED
+    assert conversation.detected_language == "en"
