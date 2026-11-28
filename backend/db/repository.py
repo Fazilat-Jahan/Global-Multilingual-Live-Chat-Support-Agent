@@ -272,22 +272,32 @@ async def get_ticket_by_ticket_id(db: AsyncSession, ticket_id: str) -> Ticket | 
     return result.scalar_one_or_none()
 
 
-async def update_ticket_notification_status(
-    db: AsyncSession, ticket_id: str, status: str, *, increment_retry: bool = False
+async def update_team_notification(
+    db: AsyncSession,
+    ticket_uuid: uuid.UUID,
+    *,
+    email_status: DeliveryStatus | None,
+    slack_status: DeliveryStatus | None,
+    overall: DeliveryStatus,
+    increment_retry: bool,
 ) -> None:
-    """Spec 17.1: records the outcome of a notify_human_team attempt."""
-    ticket = await get_ticket_by_ticket_id(db, ticket_id)
-    if ticket is None:
-        return
-    ticket.team_notification_status = DeliveryStatus(status)
+    """Spec 17.3: per-channel + overall team notification outcome."""
+    values: dict = {
+        "team_email_status": email_status,
+        "team_slack_status": slack_status,
+        "team_notification_status": overall,
+    }
     if increment_retry:
-        ticket.notification_retry_count += 1
+        values["notification_retry_count"] = Ticket.notification_retry_count + 1
+    await db.execute(
+        update(Ticket).where(Ticket.id == ticket_uuid, Ticket.tenant_id == _settings.tenant_id).values(**values)
+    )
     await db.commit()
 
 
 async def list_tickets_needing_notification_retry(db: AsyncSession, *, max_retries: int) -> list[Ticket]:
-    """Spec 17.1 reconciliation: FAILED tickets that haven't exhausted their
-    retry budget yet, scoped to the current tenant."""
+    """Spec 17.3 reconciliation: tickets whose team notification FAILED (on
+    any channel) and haven't exhausted their retry budget yet."""
     result = await db.execute(
         select(Ticket).where(
             Ticket.tenant_id == _settings.tenant_id,

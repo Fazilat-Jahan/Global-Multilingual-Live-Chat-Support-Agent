@@ -284,25 +284,3 @@ async def test_notifications_are_scheduled_after_creation(monkeypatch):
     monkeypatch.setattr(escalation_service, "schedule_ticket_notifications", scheduled.append)
     await _invoke(_args())
     assert [t.number for t in scheduled] == [5]
-
-
-@pytest.mark.asyncio
-async def test_notify_human_team_reports_both_channels_when_both_succeed(monkeypatch):
-    from backend.db import repository
-    from backend.db.connection import AsyncSessionLocal
-
-    async def fake_success(*_args: Any, **_kwargs: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(escalation_service, "send_email_notification", fake_success)
-    monkeypatch.setattr(escalation_service, "send_slack_notification", fake_success)
-    ticket_id = await escalation_service.create_ticket(
-        conversation_id=None, reason="unit test", summary="notify aggregation test", priority="normal"
-    )
-    result = await escalation_service.notify_human_team(ticket_id, "summary")
-    assert "email" in result.lower() and "slack" in result.lower()
-    async with AsyncSessionLocal() as db:
-        ticket = await repository.get_ticket_by_ticket_id(db, ticket_id)
-        assert ticket is not None
-        await db.delete(ticket)
-        await db.commit()

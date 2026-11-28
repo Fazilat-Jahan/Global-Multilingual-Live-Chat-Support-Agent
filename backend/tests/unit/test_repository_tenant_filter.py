@@ -91,6 +91,10 @@ _ARGUMENTS: dict[str, Any] = {
     "customer_language": "en",
     "issue_description": "issue",
     "ticket_uuid": uuid.uuid4(),
+    "email_status": None,
+    "slack_status": None,
+    "overall": "SENT",
+    "increment_retry": True,
 }
 
 

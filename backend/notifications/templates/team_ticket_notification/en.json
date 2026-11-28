@@ -1,0 +1,5 @@
+{
+  "subject": "[{business_name}] New ticket {ticket_number} ({priority})",
+  "body_text": "New support ticket {ticket_number}\n\nPriority: {priority}\nCustomer language: {customer_language}\nCustomer email: {customer_email}\nCustomer name: {customer_name}\n\nSummary:\n{summary}\n\nCustomer's own words:\n{issue}\n\nOpen in dashboard: {dashboard_link}\n",
+  "body_html": "<!doctype html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\"></head><body style=\"font-family: Arial, sans-serif;\"><h2>New support ticket {ticket_number}</h2><p><strong>Priority:</strong> {priority}<br><strong>Customer language:</strong> {customer_language}<br><strong>Customer email:</strong> {customer_email}<br><strong>Customer name:</strong> {customer_name}</p><p><strong>Summary:</strong><br>{summary}</p><p><strong>Customer&#39;s own words:</strong><br>{issue}</p><p><a href=\"{dashboard_link}\">Open in dashboard</a></p></body></html>"
+}

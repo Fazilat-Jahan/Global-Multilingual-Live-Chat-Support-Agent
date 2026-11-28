@@ -142,6 +142,13 @@ class Ticket(Base):
     team_notification_status: Mapped[DeliveryStatus] = mapped_column(
         SAEnum(DeliveryStatus, name="delivery_status"), default=DeliveryStatus.PENDING
     )
+    # Spec 17.3 per-channel delivery: NULL = channel not configured.
+    team_email_status: Mapped[DeliveryStatus | None] = mapped_column(
+        SAEnum(DeliveryStatus, name="delivery_status"), nullable=True
+    )
+    team_slack_status: Mapped[DeliveryStatus | None] = mapped_column(
+        SAEnum(DeliveryStatus, name="delivery_status"), nullable=True
+    )
     notification_retry_count: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

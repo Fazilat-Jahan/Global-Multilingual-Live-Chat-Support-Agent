@@ -148,3 +148,25 @@ async def test_conversation_stays_escalated_when_customer_keeps_chatting():
     assert conversation is not None
     assert conversation.status == ConversationStatus.ESCALATED
     assert conversation.detected_language == "en"
+
+
+@pytest.mark.asyncio
+async def test_team_notification_status_is_stored_per_channel():
+    from backend.db.models import DeliveryStatus
+
+    session_id, conversation_id = await _conversation()
+    created = await ticket_service.create_ticket(_request(session_id, conversation_id))
+    assert created.ticket is not None
+    async with AsyncSessionLocal() as db:
+        await repository.update_team_notification(
+            db,
+            created.ticket.id,
+            email_status=DeliveryStatus.SENT,
+            slack_status=DeliveryStatus.FAILED,
+            overall=DeliveryStatus.FAILED,
+            increment_retry=True,
+        )
+        failed = await repository.list_tickets_needing_notification_retry(db, max_retries=3)
+    stored = next(t for t in failed if t.id == created.ticket.id)
+    assert (stored.team_email_status, stored.team_slack_status) == (DeliveryStatus.SENT, DeliveryStatus.FAILED)
+    assert stored.team_notification_status == DeliveryStatus.FAILED and stored.notification_retry_count == 1

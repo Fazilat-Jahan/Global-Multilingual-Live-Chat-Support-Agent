@@ -1,6 +1,6 @@
-"""Spec 17.1 reconciliation task: every 15 minutes, retries escalation
-notifications (Email/Slack) for tickets whose team_notification_status is
-"FAILED", up to MAX_RECONCILIATION_RETRIES additional attempts each.
+"""Spec 17.3 reconciliation task: every 15 minutes, resends the team
+notification channels (email/Slack) that FAILED for a ticket, up to
+MAX_RECONCILIATION_RETRIES attempts each; channels already SENT are skipped.
 Started as a FastAPI background task via asyncio.create_task() on startup
 (see backend/main.py) — not a separate worker process, per MVP scope.
 """
@@ -10,7 +10,7 @@ import logging
 
 from backend.db.connection import AsyncSessionLocal
 from backend.db.repository import list_tickets_needing_notification_retry
-from backend.services.escalation_service import MAX_RECONCILIATION_RETRIES, notify_for_ticket
+from backend.notifications.team import MAX_RECONCILIATION_RETRIES, notify_team
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,6 @@ async def run_periodic_reconciliation() -> None:
                 continue
             logger.info("Notification reconciliation: retrying %d failed ticket(s)", len(tickets))
             for ticket in tickets:
-                await notify_for_ticket(ticket)
+                await notify_team(ticket)
         except Exception:
             logger.exception("Notification reconciliation pass failed — will retry next interval")
