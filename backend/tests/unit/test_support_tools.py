@@ -68,6 +68,7 @@ async def test_created_returns_ticket_number_and_records_it_on_context(created):
     result, ctx = await _invoke(_args())
     assert result == "TICKET_CREATED: T-000142"
     assert ctx.context.escalation_ticket_number == "T-000142"
+    assert ctx.context.escalation_customer_email == "ada@example.com"
     (request,) = created
     assert (request.customer_email, request.priority, request.customer_name) == (
         "ada@example.com",

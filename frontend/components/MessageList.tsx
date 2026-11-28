@@ -2,13 +2,16 @@
 
 import { useEffect, useRef } from "react";
 import type { ChatMessage } from "./ChatWidget";
+import EscalationCard from "./EscalationCard";
+import FallbackTicketForm from "./FallbackTicketForm";
 
 interface MessageListProps {
   messages: ChatMessage[];
   statusLine: string | null;
+  wsUrl: string;
 }
 
-export default function MessageList({ messages, statusLine }: MessageListProps) {
+export default function MessageList({ messages, statusLine, wsUrl }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -23,6 +26,7 @@ export default function MessageList({ messages, statusLine }: MessageListProps) 
             className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
           >
             <div
+              dir="auto"
               className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
                 message.role === "user"
                   ? "bg-brand-500 text-white rounded-br-sm"
@@ -37,11 +41,21 @@ export default function MessageList({ messages, statusLine }: MessageListProps) 
               )}
             </div>
           </div>
-          {message.escalated && (
+          {message.escalated && message.ticketNumber && (
+            <div className="flex justify-start">
+              <EscalationCard ticketNumber={message.ticketNumber} email={message.ticketEmail} />
+            </div>
+          )}
+          {message.escalated && !message.ticketNumber && (
             <div className="flex justify-start mt-1">
               <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-0.5">
                 Forwarded to human support
               </span>
+            </div>
+          )}
+          {message.showFallbackForm && (
+            <div className="flex justify-start">
+              <FallbackTicketForm wsUrl={wsUrl} />
             </div>
           )}
         </div>

@@ -138,6 +138,11 @@ async def _get_conversation_id(session_id: str, customer_id: str | None) -> uuid
     return conversation.id
 
 
+async def get_conversation_id(session_id: str) -> uuid.UUID:
+    """The session's conversation id (created if this session has none)."""
+    return await _get_conversation_id(session_id, None)
+
+
 async def persist_user_message(session_id: str, user_message: str, customer_id: str | None = None) -> str:
     """Spec 12.1: commit the user's message before message_received is sent.
     Returns the persisted Message id. Emails are masked (rule 13).

@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 20 (Phase 19 PR #1 open, `ci.yml` green)
-- **Next chunk:** 20.7
+- **Next chunk:** 20.8
 - **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
@@ -64,7 +64,7 @@
 | 20.4 Escalation Agent instructions + WS ticket_number | done (⚠ external live) | (this commit) | `test_escalation_flow.py` (13: every result string handled, spec flow phrases, SUPPORT_REPLY_TO fallback, no WhatsApp in any agent, Triage/RAG triggers, `escalation` event carries `ticket_number` after `response_completed`, none while collecting email); integration: conversation stays ESCALATED on later turns; live `pytest backend/tests/agents/test_escalation_live.py` (en, ur, ur-Latn, ar) → 4 skipped: no provider available (dev Gemini key cooling after quota 429); CI-equivalent unit+guardrails 429 passed 93.8%, integration 46 passed | D-019 |
 | 20.5 SMTP transport + customer templates (7 langs) | done | (this commit) | `test_notifications_email.py` (18): local aiosmtpd server with AUTH receives multipart mail with From/Reply-To and no header injection; unreachable server → 4 attempts with 2/4/8 s backoff; unconfigured → skipped; render for all 7 languages (number, business, escaped issue, `dir=rtl` for ar/ur only); `en` fallback; 500-char truncation; status SENT/FAILED recorded; end-to-end Arabic confirmation through fake SMTP. CI-equivalent unit+guardrails 448 passed 93.6%, integration 46 passed; pyright 0 | D-020; new dev dep aiosmtpd |
 | 20.6 Team email + Slack + reconciliation | done | (this commit) | `test_team_notifications.py` (9): dashboard link + comma-separated recipients; team email fields, escaped customer text, Reply-To customer; Slack Block Kit with dashboard button; success → both SENT; partial failure → FAILED and reconciliation resends only Slack; total failure → one reconciliation pass resends both; unconfigured → NULL/FAILED; Slack retries via MockTransport; integration: per-channel status stored + picked up for retry; migration `c4d8e1f7a2b6` up/down/up on local Postgres. CI-equivalent unit+guardrails 451 passed 93.6%, integration 47 passed; pyright 0 | D-021 |
-| 20.7 EscalationCard + fallback ticket form/endpoint | todo | | | |
+| 20.7 EscalationCard + fallback ticket form/endpoint | done | (this commit) | `test_fallback_ticket_endpoint.py` (17: token required / wrong-session token 401, created 201 + notifications scheduled, already_exists 200, rate-limited 429 + Retry-After, 422 invalid email / missing issue, safe 500, body bounds, dev-without-secret vs production, degraded reply flagged); `integration/test_fallback_ticket_db.py` (ticket on the session's conversation, fixed staff summary, ESCALATED); widget EscalationCard + FallbackTicketForm: `npm run lint`, `npx tsc --noEmit`, `npm run build` clean; CI-equivalent unit+guardrails 466 passed 93.4%, integration 48 passed | D-022 (route recorded) |
 | 20.8 Phase 20 gate | todo | | | |
 | 21.1 Staff tables, staff_auth, create_admin | todo | | | |
 | 21.2 Auth endpoints, lockout, reset, invite | todo | | | |

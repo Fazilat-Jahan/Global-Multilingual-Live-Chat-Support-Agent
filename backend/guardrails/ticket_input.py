@@ -22,12 +22,16 @@ EMAIL_CHECK_TIMEOUT_SECONDS = 5.0
 
 _TAG = re.compile(r"<[^>]*>")
 # Control characters except tab and newline.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 _LANGUAGE_ALIASES = {"ur-latn": "ur-Latn", "roman-urdu": "ur-Latn", "roman urdu": "ur-Latn"}
 
 
 class InvalidEmail(ValueError):
     """The customer's email failed syntax or deliverability checks."""
+
+
+class MissingIssue(ValueError):
+    """No issue description left after cleaning."""
 
 
 @dataclass(frozen=True)

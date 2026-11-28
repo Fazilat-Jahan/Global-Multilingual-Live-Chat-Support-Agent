@@ -128,3 +128,41 @@ async def create_ticket(request: TicketRequest) -> TicketResult:
             await repository.set_conversation_escalated(db, request.conversation_id)
     logger.info("ticket_created: %s (priority=%s)", ticket.display_number, ticket.priority.value)
     return TicketResult(TicketOutcome.CREATED, ticket)
+
+
+FALLBACK_FORM_SUMMARY = "Submitted via fallback form (AI unavailable)"
+
+
+async def create_from_fallback_form(
+    *, session_id: str, email: str, issue: str, language: str, client_ip: str | None
+) -> TicketResult:
+    """Spec 6.1.1 / 20.3: the widget's deterministic ticket form, used when
+    every LLM provider is down. Same validation, limits and emails as the
+    create_support_ticket tool. Raises InvalidEmail / MissingIssue."""
+    from backend.config import get_settings
+    from backend.guardrails.ticket_input import MissingIssue, clean_ticket_input
+    from backend.services import conversation_service
+
+    clean = await clean_ticket_input(
+        customer_email=email,
+        issue_description=issue,
+        summary_for_staff=FALLBACK_FORM_SUMMARY,
+        customer_language=language,
+        check_deliverability=get_settings().email_check_deliverability,
+    )
+    if not clean.issue_description:
+        raise MissingIssue("issue description is empty")
+    conversation_id = await conversation_service.get_conversation_id(session_id)
+    return await create_ticket(
+        TicketRequest(
+            session_id=session_id,
+            conversation_id=conversation_id,
+            customer_email=clean.customer_email,
+            issue_description=clean.issue_description,
+            summary_for_staff=clean.summary_for_staff,
+            customer_language=clean.customer_language,
+            priority=clean.priority,
+            reason="fallback_form",
+            client_ip=client_ip,
+        )
+    )

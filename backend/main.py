@@ -39,6 +39,7 @@ from backend.api.admin import router as admin_router  # noqa: E402
 from backend.api.health import router as health_router  # noqa: E402
 from backend.api.metrics import router as metrics_router  # noqa: E402
 from backend.api.sessions import router as sessions_router  # noqa: E402
+from backend.api.widget import router as widget_router  # noqa: E402
 from backend.middleware.origin_policy import OriginPolicyMiddleware  # noqa: E402
 from backend.websocket.handler import router as websocket_router  # noqa: E402
 
@@ -88,5 +89,6 @@ app.add_middleware(OriginPolicyMiddleware, allowed_origins=settings.allowed_orig
 app.include_router(health_router)
 app.include_router(metrics_router)
 app.include_router(sessions_router)
+app.include_router(widget_router)
 app.include_router(admin_router)
 app.include_router(websocket_router)

@@ -23,3 +23,6 @@ class SupportContext:
     # Set by create_support_ticket so the WS `escalation` event can carry
     # the ticket number (spec 12).
     escalation_ticket_number: str | None = None
+    # The customer's validated email on that ticket (shown back to the same
+    # customer on the EscalationCard: "We'll email you at …").
+    escalation_customer_email: str | None = None

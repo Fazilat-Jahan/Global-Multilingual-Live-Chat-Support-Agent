@@ -308,7 +308,8 @@ async def stream_turn(
         logger.error("All LLM providers unavailable for session %s", context.session_id)
         degraded = degraded_message_for(message)
         yield StreamEvent("response_delta", {"delta": degraded, "agent": current_agent_name})
-        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": degraded})
+        # `degraded` tells the widget to offer the deterministic ticket form.
+        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": degraded, "degraded": True})
         yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, degraded, True, "llm_unavailable", None)})
         return
     except Exception:
@@ -343,6 +344,13 @@ async def stream_turn(
     # ticket, carrying its number; the client shows the EscalationCard.
     if context.escalation_ticket_number:
         metrics.escalations_total.labels(reason="ticket").inc()
-        yield StreamEvent("escalation", {"agent": final_agent.name, "ticket_number": context.escalation_ticket_number})
+        yield StreamEvent(
+            "escalation",
+            {
+                "agent": final_agent.name,
+                "ticket_number": context.escalation_ticket_number,
+                "email": context.escalation_customer_email,
+            },
+        )
 
     yield StreamEvent("outcome", {"outcome": TurnOutcome(final_agent, final_text, False, None, result)})

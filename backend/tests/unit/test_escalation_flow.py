@@ -104,7 +104,9 @@ async def _events(ticket: str | None, last_agent: Agent) -> list:
 async def test_escalation_event_carries_ticket_number():
     events = await _events("T-000142", escalation_agent)
     escalation_events = [e for e in events if e.kind == "escalation"]
-    assert [e.payload for e in escalation_events] == [{"agent": "Escalation Agent", "ticket_number": "T-000142"}]
+    assert [e.payload for e in escalation_events] == [
+        {"agent": "Escalation Agent", "ticket_number": "T-000142", "email": None}
+    ]
     kinds = [e.kind for e in events]
     assert kinds.index("response_completed") < kinds.index("escalation")
 

@@ -51,7 +51,7 @@ async def test_allows_valid_ticket():
 
 
 def test_clean_text_strips_html_and_control_characters_and_bounds_length():
-    assert ticket_input.clean_text("<b>Hi</b>\x00 there‮!", 100) == "Hi there!"
+    assert ticket_input.clean_text("<b>Hi</b>\x00 there\u202e!", 100) == "Hi there!"
     assert ticket_input.clean_text("&lt;script&gt;x", 100) == "x"
     assert ticket_input.clean_text("a" * 50, 10) == "a" * 10
     assert ticket_input.clean_text(None, 10) == ""

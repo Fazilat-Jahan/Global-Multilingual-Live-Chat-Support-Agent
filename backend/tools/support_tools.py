@@ -89,9 +89,11 @@ async def create_support_ticket(
 
     if result.outcome == TicketOutcome.CREATED and result.ticket is not None:
         context.escalation_ticket_number = result.display_number
+        context.escalation_customer_email = clean.customer_email
         escalation_service.schedule_ticket_notifications(result.ticket)
         return f"{TICKET_CREATED}: {result.display_number}"
     if result.outcome == TicketOutcome.ALREADY_EXISTS:
         context.escalation_ticket_number = result.display_number
+        context.escalation_customer_email = result.ticket.customer_email if result.ticket else None
         return f"{TICKET_ALREADY_EXISTS}: {result.display_number}"
     return f"{TICKET_RATE_LIMITED}: {result.display_number}" if result.display_number else TICKET_RATE_LIMITED
