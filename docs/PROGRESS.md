@@ -5,11 +5,12 @@
 > Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
 
 ## Current
-- **Phase:** 21 (Phase 19 PR #1 and Phase 20 PR open)
+- **Phase:** 21 (Phase 19 PR #1 open; Phase 20 branch committed locally, push blocked by expired GitHub token)
 - **Next chunk:** 21.1 (branch `phase/21-staff-api` from `phase/20-escalation-email`)
 - **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
+- **GitHub token expired/revoked (2026-11-28)** — `gh auth status`: "The token in ~/.config/gh/hosts.yml is invalid". Run `! gh auth login -h github.com`, then I push `phase/20-escalation-email` (9 local commits, 20.1–20.8) and open the Phase 20 PR.
 - **Live LLM gates (19.11, 19.15 criteria 27–28)** — the only key available locally is a free Gemini key whose daily quota is exhausted (`429 RESOURCE_EXHAUSTED`, 20 requests/day). To run the forced-provider gate (`LLM_FORCE_PROVIDER=<n> pytest backend/tests/agents/ -m live_llm`) and the staging "primary over quota → provider #2 answers + one alert" test, provide: a paid Gemini key (`LLM_1_API_KEY`), and keys for each fallback you want enabled (`LLM_2_*` free Gemini key from a separate Google project, `LLM_3_*` Groq, `LLM_4_*` OpenRouter), plus a staging deployment and `SLACK_WEBHOOK_URL` or SMTP to receive the alert.
 - **Email deliverability (20.8)** — set `SMTP_HOST=smtp-relay.brevo.com` with Brevo SMTP login/key, a Brevo-verified `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`, `SUPPORT_REPLY_TO`, and SPF/DKIM/DMARC records for the sending domain; then confirm a test confirmation lands in a Gmail and an Outlook inbox (not spam). A test message (subject starting `[TEST]`, ticket T-999999) was sent to your `ESCALATION_EMAIL_TO` on 2026-11-28 — please check whether it arrived and where. Optional: `SLACK_WEBHOOK_URL` to verify the Slack message.
 - **GitHub Actions secret `GEMINI_API_KEY`** — Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI. Unblocks: live part of 19.0 and every live-LLM gate.
