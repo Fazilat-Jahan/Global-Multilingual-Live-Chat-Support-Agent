@@ -26,8 +26,8 @@ import dataclasses
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import openai
@@ -82,6 +82,40 @@ class TurnLLMUsage:
 # but shares this mutable holder, so the model's writes are visible to the
 # turn's caller.
 current_turn_llm: contextvars.ContextVar[TurnLLMUsage | None] = contextvars.ContextVar("current_turn_llm", default=None)
+
+
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn(coro: Coroutine[Any, Any, Any]) -> None:
+    """Run usage/alert bookkeeping in the background (never delays or
+    breaks the customer's turn). Unit tests replace this hook."""
+    task = asyncio.get_running_loop().create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+def _after_success(provider: ProviderConfig, primary: ProviderConfig, input_tokens: int, output_tokens: int) -> None:
+    from backend.services import llm_alert_service, llm_usage_service
+
+    _spawn(
+        llm_usage_service.record_llm_call(
+            provider.name, provider.model, succeeded=True, input_tokens=input_tokens, output_tokens=output_tokens
+        )
+    )
+    _spawn(llm_alert_service.note_served(provider.name, primary.name))
+
+
+def _after_failure(provider: ProviderConfig, outcome: provider_health.FailureOutcome) -> None:
+    from backend.services import llm_alert_service, llm_usage_service
+
+    _spawn(llm_usage_service.record_llm_call(provider.name, provider.model, succeeded=False))
+    if outcome.alert:
+        _spawn(llm_alert_service.send_provider_alert(outcome.kind.value, provider.name))
+
+
+def _usage_tokens(usage: object) -> tuple[int, int]:
+    return int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0)
 
 
 def _record_served(provider: ProviderConfig) -> None:
@@ -244,6 +278,7 @@ class FallbackChatModel(Model):
                         continue
                     outcome = await provider_health.record_failure(provider, exc)
                     _record_failed_call(provider, outcome.kind.value)
+                    _after_failure(provider, outcome)
                     logger.warning(
                         "llm_provider_call_failed: %s kind=%s (%s)",
                         provider.name,
@@ -254,6 +289,7 @@ class FallbackChatModel(Model):
                     break
                 await provider_health.record_success(provider)
                 _record_served(provider)
+                _after_success(provider, self.providers[0], *_usage_tokens(response.usage))
                 logger.info("llm_response: provider=%s model=%s", provider.name, provider.model)
                 return normalize_tool_call_ids(response)
         logger.error("llm_all_providers_unavailable")
@@ -306,6 +342,7 @@ class FallbackChatModel(Model):
             )
             iterator = stream.__aiter__()
             sent_text = False
+            usage: object = None
             try:
                 while True:
                     try:
@@ -315,12 +352,16 @@ class FallbackChatModel(Model):
                             event = await asyncio.wait_for(iterator.__anext__(), timeout=ttft)
                     except StopAsyncIteration:
                         break
-                    if getattr(event, "type", None) == "response.output_text.delta":
+                    event_type = getattr(event, "type", None)
+                    if event_type == "response.output_text.delta":
                         sent_text = True
+                    elif event_type == "response.completed":
+                        usage = getattr(getattr(event, "response", None), "usage", None)
                     yield event
             except (*PROVIDER_ERRORS, TimeoutError) as exc:
                 outcome = await provider_health.record_failure(provider, exc)
                 _record_failed_call(provider, outcome.kind.value)
+                _after_failure(provider, outcome)
                 logger.warning(
                     "llm_provider_stream_failed: %s kind=%s mid_stream=%s", provider.name, outcome.kind.value, sent_text
                 )
@@ -334,6 +375,7 @@ class FallbackChatModel(Model):
                     await aclose()
             await provider_health.record_success(provider)
             _record_served(provider)
+            _after_success(provider, self.providers[0], *_usage_tokens(usage))
             logger.info("llm_response: provider=%s model=%s (stream)", provider.name, provider.model)
             return
         logger.error("llm_all_providers_unavailable")

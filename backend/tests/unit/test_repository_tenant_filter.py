@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.sql.dml import Insert
 
 from backend.config import get_settings
 from backend.db import repository
@@ -76,6 +77,12 @@ _ARGUMENTS: dict[str, Any] = {
     "summary": "s",
     "priority": "normal",
     "max_retries": 3,
+    "day": datetime(2026, 1, 1, tzinfo=UTC).date(),
+    "provider": "gemini-paid",
+    "model": "gemini-flash-latest",
+    "succeeded": True,
+    "input_tokens": 10,
+    "output_tokens": 5,
 }
 
 
@@ -100,6 +107,11 @@ def _call_kwargs(fn: Any) -> dict[str, Any]:
 
 
 def _where_sql(statement: Any) -> str:
+    if isinstance(statement, Insert):
+        # Upserts: the inserted row and the ON CONFLICT … WHERE carry tenant_id.
+        sql = str(statement.compile(dialect=postgresql.dialect()))
+        assert "ON CONFLICT" not in sql or "WHERE llm_usage_daily.tenant_id" in sql, sql
+        return sql
     where = getattr(statement, "whereclause", None)
     assert where is not None, f"statement has no WHERE clause: {statement}"
     return str(where.compile(dialect=postgresql.dialect()))

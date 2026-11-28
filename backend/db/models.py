@@ -1,8 +1,8 @@
 import enum
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, Text
+from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -117,3 +117,23 @@ class KnowledgeDocument(Base):
     checksum: Mapped[str] = mapped_column(String(64))  # SHA-256 hex digest
     chunk_count: Mapped[int] = mapped_column(default=0)
     last_ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class LlmUsageDaily(Base):
+    """Spec 6.1.1 / 11.1 / 15: LLM calls and tokens per provider/model per
+    UTC day, upserted after every model call (dashboard usage + cost)."""
+
+    __tablename__ = "llm_usage_daily"
+    __table_args__ = (UniqueConstraint("tenant_id", "day", "provider", "model", name="uq_llm_usage_daily_key"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    provider: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(128))
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

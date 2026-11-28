@@ -16,7 +16,8 @@ VERSIONS_DIR = MIGRATIONS_DIR / "versions"
 ENV_PY = MIGRATIONS_DIR / "env.py"
 SCRIPT_MAKO = MIGRATIONS_DIR / "script.py.mako"
 
-BASELINE_REVISION = "c823c17d759f"
+# Current head revision; update when a migration is added.
+BASELINE_REVISION = "a1f3c9e2b7d4"
 
 
 def _alembic(*args: str) -> subprocess.CompletedProcess[str]:

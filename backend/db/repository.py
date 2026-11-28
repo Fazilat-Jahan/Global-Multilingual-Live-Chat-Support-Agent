@@ -1,11 +1,12 @@
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
-from backend.db.models import Conversation, ConversationStatus, Message, Ticket, TicketStatus
+from backend.db.models import Conversation, ConversationStatus, LlmUsageDaily, Message, Ticket, TicketStatus
 from backend.observability import metrics
 
 _settings = get_settings()
@@ -282,4 +283,55 @@ async def list_tickets(db: AsyncSession, status: TicketStatus | None = None) -> 
     if status is not None:
         query = query.where(Ticket.status == status)
     result = await db.execute(query)
+    return list(result.scalars().all())
+
+
+async def upsert_llm_usage(
+    db: AsyncSession,
+    *,
+    day: date,
+    provider: str,
+    model: str,
+    succeeded: bool,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """Spec 6.1.1: add one model call to the (tenant, day, provider, model)
+    row, creating it if needed — a single atomic INSERT … ON CONFLICT."""
+    now = datetime.now(UTC)
+    insert_stmt = pg_insert(LlmUsageDaily).values(
+        id=uuid.uuid4(),
+        tenant_id=_settings.tenant_id,
+        day=day,
+        provider=provider,
+        model=model,
+        requests=1,
+        failures=0 if succeeded else 1,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        created_at=now,
+        updated_at=now,
+    )
+    table = LlmUsageDaily.__table__
+    stmt = insert_stmt.on_conflict_do_update(
+        constraint="uq_llm_usage_daily_key",
+        set_={
+            "requests": table.c.requests + 1,
+            "failures": table.c.failures + (0 if succeeded else 1),
+            "input_tokens": table.c.input_tokens + input_tokens,
+            "output_tokens": table.c.output_tokens + output_tokens,
+            "updated_at": now,
+        },
+        where=table.c.tenant_id == _settings.tenant_id,
+    )
+    await db.execute(stmt)
+    await db.commit()
+
+
+async def list_llm_usage(db: AsyncSession, day: date) -> list[LlmUsageDaily]:
+    result = await db.execute(
+        select(LlmUsageDaily)
+        .where(LlmUsageDaily.tenant_id == _settings.tenant_id, LlmUsageDaily.day == day)
+        .order_by(LlmUsageDaily.provider)
+    )
     return list(result.scalars().all())
