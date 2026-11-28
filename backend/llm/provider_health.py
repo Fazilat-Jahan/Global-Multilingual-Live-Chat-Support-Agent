@@ -223,6 +223,13 @@ async def get_health(provider: ProviderConfig) -> ProviderHealth:
     return await _load(provider)
 
 
+async def is_healthy_now(provider: ProviderConfig) -> bool:
+    """Read-only: ok, or its cooling/open period has expired (for /health;
+    unlike is_available it never claims the half-open probe)."""
+    health = await _load(provider)
+    return health.state == HealthState.OK or _now() >= health.until
+
+
 async def is_available(provider: ProviderConfig) -> bool:
     """True if a call may go to this provider now. An expired cooling period
     returns to ok; an expired open circuit lets exactly one half-open probe

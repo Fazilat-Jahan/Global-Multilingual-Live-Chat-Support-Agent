@@ -77,12 +77,9 @@ def build_traced_http_client(label: str, timeout_seconds: float) -> httpx.AsyncC
         # actual generation calls only, not the embeddings endpoint (spec's
         # metric list has no separate embeddings metric) — this client is
         # shared by both (get_llm_client vs. get_embedding_client below).
-        if label == "gemini-chat" or label.startswith("llm-"):
-            metrics.llm_requests_total.labels(
-                model=MODEL_NAME, status="success" if response.status_code < 400 else "error"
-            ).inc()
-            if duration is not None:
-                metrics.llm_request_duration_seconds.observe(duration)
+        # (llm_requests_total is counted per provider by FallbackChatModel.)
+        if label.startswith("llm-") and duration is not None:
+            metrics.llm_request_duration_seconds.observe(duration)
 
     return httpx.AsyncClient(
         timeout=timeout_seconds,

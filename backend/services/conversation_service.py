@@ -25,6 +25,7 @@ from backend.db.models import Conversation, ConversationStatus
 from backend.guardrails.context import SupportContext
 from backend.guardrails.runner import StreamEvent, TurnOutcome, run_turn, stream_turn
 from backend.guardrails.security import detect_language, mask_emails
+from backend.llm.fallback_model import current_turn_llm
 from backend.services import session_service
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,17 @@ async def _build_support_context(session_id: str, customer_id: str | None, conve
     )
 
 
+def _assistant_metadata(outcome: TurnOutcome) -> dict:
+    metadata: dict = {"blocked": outcome.blocked, "block_reason": outcome.block_reason}
+    # Spec 6.1.1: which provider/model produced this reply (set by
+    # FallbackChatModel on the turn's holder; absent if no model answered).
+    usage = current_turn_llm.get()
+    if usage is not None and usage.provider:
+        metadata["llm_provider"] = usage.provider
+        metadata["llm_model"] = usage.model
+    return metadata
+
+
 async def record_assistant_reply(conversation: Conversation, user_message: str, outcome: TurnOutcome) -> str:
     """Commit the assistant's reply (and conversation status) — spec 12.1:
     this happens before response_completed / a terminal error is sent.
@@ -181,7 +193,7 @@ async def record_assistant_reply(conversation: Conversation, user_message: str, 
             # messages.content (only on the ticket).
             content=mask_emails(outcome.output_text),
             agent=outcome.final_agent.name,
-            metadata={"blocked": outcome.blocked, "block_reason": outcome.block_reason},
+            metadata=_assistant_metadata(outcome),
         )
         logger.info("Postgres add_message (assistant) completed (conversation=%s)", conversation.id)
         message_id = str(message.id)

@@ -21,6 +21,7 @@ turns it into the degraded message.
 """
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 import re
@@ -45,6 +46,7 @@ from backend.config import get_settings
 from backend.llm import provider_health
 from backend.llm.provider_config import ProviderChain, ProviderConfig, load_provider_chain
 from backend.llm.provider_health import FailureKind
+from backend.observability import metrics
 
 if TYPE_CHECKING:
     from agents import AgentOutputSchemaBase, Handoff, Tool, TResponseInputItem
@@ -64,6 +66,37 @@ FALLBACK_TTFT_SECONDS = 10.0
 PROVIDER_ERRORS = (openai.APIStatusError, openai.APITimeoutError, openai.APIConnectionError, httpx.TimeoutException)
 
 _SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+@dataclasses.dataclass
+class TurnLLMUsage:
+    """Which provider/model answered the latest model call of this turn
+    (spec 6.1.1: stored as metadata.llm_provider / llm_model)."""
+
+    provider: str | None = None
+    model: str | None = None
+
+
+# Set to a fresh TurnLLMUsage by the runner at the start of every turn. The
+# Agents SDK runs streamed turns in a child task, which copies the context
+# but shares this mutable holder, so the model's writes are visible to the
+# turn's caller.
+current_turn_llm: contextvars.ContextVar[TurnLLMUsage | None] = contextvars.ContextVar("current_turn_llm", default=None)
+
+
+def _record_served(provider: ProviderConfig) -> None:
+    metrics.llm_requests_total.labels(provider=provider.name, model=provider.model, status="success").inc()
+    usage = current_turn_llm.get()
+    if usage is not None:
+        usage.provider, usage.model = provider.name, provider.model
+
+
+def _record_failed_call(provider: ProviderConfig, kind: str) -> None:
+    metrics.llm_requests_total.labels(provider=provider.name, model=provider.model, status=kind).inc()
+
+
+def _record_failover(previous: ProviderConfig, current: ProviderConfig, reason: str) -> None:
+    metrics.llm_failover_total.labels(**{"from": previous.name, "to": current.name, "reason": reason}).inc()
 
 
 class AllProvidersUnavailable(RuntimeError):
@@ -179,11 +212,15 @@ class FallbackChatModel(Model):
         prompt: "ResponsePromptParam | None",
     ) -> ModelResponse:
         previous: ProviderConfig | None = None
+        reason = ""
         for provider in self.providers:
             if not await self._usable(provider):
+                if previous is None:
+                    previous, reason = provider, "unavailable"
                 continue
             if previous is not None:
-                logger.warning("llm_failover: %s -> %s", previous.name, provider.name)
+                logger.warning("llm_failover: %s -> %s (%s)", previous.name, provider.name, reason)
+                _record_failover(previous, provider, reason)
             model = self._model_for(provider)
             retried = False
             while True:
@@ -206,15 +243,17 @@ class FallbackChatModel(Model):
                         await asyncio.sleep(QUICK_RETRY_DELAY_SECONDS)
                         continue
                     outcome = await provider_health.record_failure(provider, exc)
+                    _record_failed_call(provider, outcome.kind.value)
                     logger.warning(
                         "llm_provider_call_failed: %s kind=%s (%s)",
                         provider.name,
                         outcome.kind.value,
                         type(exc).__name__,
                     )
-                    previous = provider
+                    previous, reason = provider, outcome.kind.value
                     break
                 await provider_health.record_success(provider)
+                _record_served(provider)
                 logger.info("llm_response: provider=%s model=%s", provider.name, provider.model)
                 return normalize_tool_call_ids(response)
         logger.error("llm_all_providers_unavailable")
@@ -243,11 +282,15 @@ class FallbackChatModel(Model):
         re-run on the next provider, streaming fresh deltas.
         """
         previous: ProviderConfig | None = None
+        reason = ""
         for position, provider in enumerate(self.providers):
             if not await self._usable(provider):
+                if previous is None:
+                    previous, reason = provider, "unavailable"
                 continue
             if previous is not None:
-                logger.warning("llm_failover: %s -> %s (stream)", previous.name, provider.name)
+                logger.warning("llm_failover: %s -> %s (stream, %s)", previous.name, provider.name, reason)
+                _record_failover(previous, provider, reason)
             ttft = PRIMARY_TTFT_SECONDS if position == 0 else FALLBACK_TTFT_SECONDS
             stream = self._model_for(provider).stream_response(
                 system_instructions,
@@ -277,18 +320,20 @@ class FallbackChatModel(Model):
                     yield event
             except (*PROVIDER_ERRORS, TimeoutError) as exc:
                 outcome = await provider_health.record_failure(provider, exc)
+                _record_failed_call(provider, outcome.kind.value)
                 logger.warning(
                     "llm_provider_stream_failed: %s kind=%s mid_stream=%s", provider.name, outcome.kind.value, sent_text
                 )
                 if sent_text:
                     yield ProviderSwitchEvent()
-                previous = provider
+                previous, reason = provider, outcome.kind.value
                 continue
             finally:
                 aclose = getattr(iterator, "aclose", None)
                 if aclose is not None:
                     await aclose()
             await provider_health.record_success(provider)
+            _record_served(provider)
             logger.info("llm_response: provider=%s model=%s (stream)", provider.name, provider.model)
             return
         logger.error("llm_all_providers_unavailable")

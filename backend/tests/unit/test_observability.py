@@ -18,7 +18,7 @@ def test_all_spec_15_1_metrics_are_registered():
     # process (metrics are process-global singletons, not reset per test).
     metrics.conversations_total.labels(status="ACTIVE")
     metrics.message_latency_seconds.labels(agent="Triage Agent")
-    metrics.llm_requests_total.labels(model="test-model", status="success")
+    metrics.llm_requests_total.labels(provider="gemini-paid", model="test-model", status="success")
     metrics.guardrail_triggers_total.labels(type="input", rule="test")
     metrics.escalations_total.labels(reason="test")
     metrics.rate_limit_hits_total.labels(scope="session")
@@ -34,6 +34,7 @@ def test_all_spec_15_1_metrics_are_registered():
         "message_latency_seconds",
         "llm_requests_total",
         "llm_request_duration_seconds",
+        "llm_failover_total",
         "guardrail_triggers_total",
         "rag_retrieval_score",
         "escalations_total",
@@ -52,7 +53,7 @@ def test_metrics_are_actually_incrementable():
     metrics.rate_limit_hits_total.labels(scope="session").inc()
     metrics.message_latency_seconds.labels(agent="RAG Agent").observe(1.23)
     metrics.rag_retrieval_score.observe(0.81)
-    metrics.llm_requests_total.labels(model="gemini-flash-latest", status="success").inc()
+    metrics.llm_requests_total.labels(provider="gemini-paid", model="gemini-flash-latest", status="success").inc()
     metrics.llm_request_duration_seconds.observe(0.5)
 
 

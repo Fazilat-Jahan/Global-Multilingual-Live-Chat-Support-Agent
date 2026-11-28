@@ -9,7 +9,12 @@ conversations_total = Counter("conversations_total", "Total conversations, by st
 message_latency_seconds = Histogram(
     "message_latency_seconds", "Time to process one message turn, by final agent", ["agent"]
 )
-llm_requests_total = Counter("llm_requests_total", "Total LLM API requests, by model and outcome", ["model", "status"])
+llm_requests_total = Counter(
+    "llm_requests_total", "LLM API calls, by provider, model and outcome", ["provider", "model", "status"]
+)
+llm_failover_total = Counter(
+    "llm_failover_total", "Calls that moved to the next LLM provider, by reason", ["from", "to", "reason"]
+)
 llm_request_duration_seconds = Histogram("llm_request_duration_seconds", "LLM API request duration")
 guardrail_triggers_total = Counter(
     "guardrail_triggers_total", "Guardrail tripwire activations, by guardrail type and rule", ["type", "rule"]

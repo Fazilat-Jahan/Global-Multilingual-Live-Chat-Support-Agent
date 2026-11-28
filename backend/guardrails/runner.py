@@ -31,7 +31,7 @@ from agents import (
 
 from backend.guardrails.context import SupportContext
 from backend.guardrails.security import SAFE_BLOCKED_MESSAGE, SAFE_ERROR_MESSAGE
-from backend.llm.fallback_model import AllProvidersUnavailable, ProviderSwitchEvent
+from backend.llm.fallback_model import AllProvidersUnavailable, ProviderSwitchEvent, TurnLLMUsage, current_turn_llm
 from backend.model_provider import DEFAULT_RUN_CONFIG, DEGRADED_MESSAGE
 from backend.observability import metrics
 
@@ -93,6 +93,7 @@ async def run_turn(agent: Agent, message: str, context: SupportContext, history:
     after a reconnect), the turn resumes from that prior context instead of
     starting a fresh conversation.
     """
+    current_turn_llm.set(TurnLLMUsage())
     input = [*history, {"role": "user", "content": message}] if history else message
     return await _run_turn_with_input(agent, input, context)
 
@@ -193,6 +194,7 @@ async def stream_turn(
     agent_handoff, tool_started, tool_completed, response_delta,
     response_completed, escalation — ending with an "outcome" sentinel.
     """
+    current_turn_llm.set(TurnLLMUsage())
     input = _build_input(message, history)
     context.latest_user_message = message
 

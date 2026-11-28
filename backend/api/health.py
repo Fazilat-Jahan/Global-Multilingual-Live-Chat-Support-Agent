@@ -9,7 +9,6 @@ import asyncio
 import logging
 import time
 
-import httpx
 from fastapi import APIRouter, Response
 from qdrant_client import AsyncQdrantClient
 from redis.asyncio import Redis
@@ -74,28 +73,21 @@ async def _check_qdrant() -> str:
 
 
 async def _check_model_provider() -> str:
-    """A cheap connectivity probe (list models) rather than a real
-    generation call — avoids burning LLM quota on every health check while
-    still exercising the real network path to Gemini's OpenAI-compatible
-    endpoint.
-    """
-    if not settings.gemini_api_key:
-        return "down"
-
-    from backend.model_provider import get_llm_client
+    """Spec 6.1.1: `ok` = primary provider healthy, `degraded` = only a
+    fallback provider can serve, `down` = no provider available. Read from
+    the shared provider-health state — no LLM call, no quota spent."""
+    from backend.llm.provider_config import load_provider_chain
+    from backend.llm.provider_health import is_healthy_now
 
     try:
-        await asyncio.wait_for(get_llm_client().models.list(), timeout=_CHECK_TIMEOUT_SECONDS)
-        return "ok"
-    except httpx.HTTPStatusError as exc:
-        if exc.response is not None and exc.response.status_code == 429:
-            logger.warning("Health check: model provider reachable but rate-limited")
-            return "degraded"
-        logger.exception("Health check: model provider error")
-        return "down"
+        providers = [p for p in load_provider_chain(settings).active if p.api_key]
+        healthy = [await is_healthy_now(p) for p in providers]
     except Exception:
-        logger.exception("Health check: model provider unreachable")
+        logger.exception("Health check: provider state unavailable")
         return "down"
+    if healthy and healthy[0]:
+        return "ok"
+    return "degraded" if any(healthy) else "down"
 
 
 @router.get("/health")
