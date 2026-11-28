@@ -350,3 +350,73 @@ async def list_llm_usage(db: AsyncSession, day: date) -> list[LlmUsageDaily]:
         .order_by(LlmUsageDaily.provider)
     )
     return list(result.scalars().all())
+
+
+# --- Tickets v2 (chunk 20.2): used inside the ticket service's transaction,
+# so these flush but never commit.
+
+OPEN_TICKET_STATUSES = (TicketStatus.OPEN, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS)
+
+
+async def get_open_ticket_for_conversation(db: AsyncSession, conversation_id: uuid.UUID) -> Ticket | None:
+    result = await db.execute(
+        select(Ticket)
+        .where(
+            Ticket.tenant_id == _settings.tenant_id,
+            Ticket.conversation_id == conversation_id,
+            Ticket.status.in_(OPEN_TICKET_STATUSES),
+        )
+        .order_by(Ticket.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_latest_ticket_for_conversation(db: AsyncSession, conversation_id: uuid.UUID) -> Ticket | None:
+    result = await db.execute(
+        select(Ticket)
+        .where(Ticket.tenant_id == _settings.tenant_id, Ticket.conversation_id == conversation_id)
+        .order_by(Ticket.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def insert_ticket(
+    db: AsyncSession,
+    *,
+    ticket_id: str,
+    conversation_id: uuid.UUID | None,
+    customer_email: str,
+    customer_name: str | None,
+    customer_language: str,
+    issue_description: str,
+    summary: str,
+    reason: str,
+    priority: TicketPriority,
+) -> Ticket:
+    ticket = Ticket(
+        ticket_id=ticket_id,
+        tenant_id=_settings.tenant_id,
+        conversation_id=conversation_id,
+        customer_email=customer_email,
+        customer_name=customer_name,
+        customer_language=customer_language,
+        issue_description=issue_description,
+        summary=summary,
+        reason=reason,
+        priority=priority,
+        status=TicketStatus.OPEN,
+    )
+    db.add(ticket)
+    await db.flush()
+    await db.refresh(ticket)
+    return ticket
+
+
+async def set_conversation_escalated(db: AsyncSession, conversation_id: uuid.UUID) -> None:
+    await db.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation_id, Conversation.tenant_id == _settings.tenant_id)
+        .values(status=ConversationStatus.ESCALATED, escalated_at=datetime.now(UTC))
+    )

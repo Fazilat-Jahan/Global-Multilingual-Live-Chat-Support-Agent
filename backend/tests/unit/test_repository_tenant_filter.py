@@ -52,6 +52,9 @@ class RecordingSession:
     async def commit(self) -> None:
         return None
 
+    async def flush(self) -> None:
+        return None
+
     async def refresh(self, obj: Any) -> None:
         """Apply scalar column defaults, as a real INSERT + refresh would."""
         for attr in sa_inspect(obj).mapper.column_attrs:
@@ -83,6 +86,10 @@ _ARGUMENTS: dict[str, Any] = {
     "succeeded": True,
     "input_tokens": 10,
     "output_tokens": 5,
+    "customer_email": "a@example.com",
+    "customer_name": None,
+    "customer_language": "en",
+    "issue_description": "issue",
 }
 
 
