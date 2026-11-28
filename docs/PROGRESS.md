@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 20 (Phase 19 PR #1 open, `ci.yml` green)
-- **Next chunk:** 20.5
+- **Next chunk:** 20.6
 - **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
@@ -62,7 +62,7 @@
 | 20.2 ticket_service, duplicates, ticket limits | done | (this commit) | `integration/test_ticket_service.py` (7, real Postgres+Redis: create + conversation ESCALATED, duplicate returns existing, session 2/24 h, IP 5/h, email 3/24 h case-insensitive, rate-limited result carries latest number, no email in Redis keys); `test_ticket_service_unit.py` (8, fake session, Redis down: transaction order, duplicate skips limits, each limit); CI-equivalent unit+guardrails 387 passed 93.3%, integration 45 passed; pyright 0 | D-017 |
 | 20.3 create_support_ticket tool + guardrail | done | (this commit) | `test_support_tools.py` (34: every result string, language allowlist, priority enum, length bounds, HTML/control stripping, guardrail rejects invalid/injected emails incl. comma lists and CRLF `Bcc:`, deliverability flag reaches email-validator, schema has no recipient/body params, injection text cannot change recipient); `guardrails/test_tool_guardrails.py` (5); handler passes client IP; CI-equivalent unit+guardrails 417 passed 93.8%, integration 45 passed; pyright 0 | D-018; new dep email-validator |
 | 20.4 Escalation Agent instructions + WS ticket_number | done (⚠ external live) | (this commit) | `test_escalation_flow.py` (13: every result string handled, spec flow phrases, SUPPORT_REPLY_TO fallback, no WhatsApp in any agent, Triage/RAG triggers, `escalation` event carries `ticket_number` after `response_completed`, none while collecting email); integration: conversation stays ESCALATED on later turns; live `pytest backend/tests/agents/test_escalation_live.py` (en, ur, ur-Latn, ar) → 4 skipped: no provider available (dev Gemini key cooling after quota 429); CI-equivalent unit+guardrails 429 passed 93.8%, integration 46 passed | D-019 |
-| 20.5 SMTP transport + customer templates (7 langs) | todo | | | |
+| 20.5 SMTP transport + customer templates (7 langs) | done | (this commit) | `test_notifications_email.py` (18): local aiosmtpd server with AUTH receives multipart mail with From/Reply-To and no header injection; unreachable server → 4 attempts with 2/4/8 s backoff; unconfigured → skipped; render for all 7 languages (number, business, escaped issue, `dir=rtl` for ar/ur only); `en` fallback; 500-char truncation; status SENT/FAILED recorded; end-to-end Arabic confirmation through fake SMTP. CI-equivalent unit+guardrails 448 passed 93.6%, integration 46 passed; pyright 0 | D-020; new dev dep aiosmtpd |
 | 20.6 Team email + Slack + reconciliation | todo | | | |
 | 20.7 EscalationCard + fallback ticket form/endpoint | todo | | | |
 | 20.8 Phase 20 gate | todo | | | |

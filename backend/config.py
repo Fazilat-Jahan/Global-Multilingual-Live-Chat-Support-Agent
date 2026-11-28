@@ -54,9 +54,16 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
 
-    # Escalation notifications
-    smtp_host: str = ""
+    # Business identity (spec 22.1): shown in emails; seeds widget settings.
+    business_name: str = "Support"
+    # Base URL of the staff dashboard, for deep links in team notifications.
+    dashboard_url: str = ""
+
+    # Email (spec 17.1): SMTP, Brevo by default (STARTTLS on 587).
+    smtp_host: str = "smtp-relay.brevo.com"
     smtp_port: int = 587
+    email_from_address: str = ""
+    email_from_name: str = ""
     smtp_user: str = ""
     smtp_password: str = ""
     escalation_email_to: str = ""

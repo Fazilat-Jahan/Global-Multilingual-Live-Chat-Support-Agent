@@ -425,3 +425,12 @@ async def set_conversation_escalated(db: AsyncSession, conversation_id: uuid.UUI
         .where(Conversation.id == conversation_id, Conversation.tenant_id == _settings.tenant_id)
         .values(status=ConversationStatus.ESCALATED, escalated_at=datetime.now(UTC))
     )
+
+
+async def set_customer_email_status(db: AsyncSession, ticket_uuid: uuid.UUID, status: DeliveryStatus) -> None:
+    await db.execute(
+        update(Ticket)
+        .where(Ticket.id == ticket_uuid, Ticket.tenant_id == _settings.tenant_id)
+        .values(customer_email_status=status)
+    )
+    await db.commit()

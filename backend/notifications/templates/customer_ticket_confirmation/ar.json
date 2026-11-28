@@ -1,0 +1,5 @@
+{
+  "subject": "[{business_name}] تم استلام طلبك ({ticket_number})",
+  "body_text": "مرحباً،\n\nشكراً لتواصلك مع {business_name}. تم تحويل طلبك إلى فريق الدعم لدينا.\n\nرقم التذكرة: {ticket_number}\n\nرسالتك:\n{issue}\n\nسيرد فريقنا على هذا البريد الإلكتروني.\n\nإذا لم تقدّم هذا الطلب، يمكنك تجاهل هذه الرسالة.\n\n— {business_name}\n",
+  "body_html": "<!doctype html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\"></head><body dir=\"{dir}\" style=\"font-family: Arial, sans-serif; line-height: 1.5;\"><p>مرحباً،</p><p>شكراً لتواصلك مع {business_name}. تم تحويل طلبك إلى فريق الدعم لدينا.</p><p><strong>رقم التذكرة:</strong> {ticket_number}</p><p><strong>رسالتك:</strong><br>{issue}</p><p>سيرد فريقنا على هذا البريد الإلكتروني.</p><p style=\"color: #666666; font-size: 12px;\">إذا لم تقدّم هذا الطلب، يمكنك تجاهل هذه الرسالة.</p><p>— {business_name}</p></body></html>"
+}

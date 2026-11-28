@@ -90,6 +90,7 @@ _ARGUMENTS: dict[str, Any] = {
     "customer_name": None,
     "customer_language": "en",
     "issue_description": "issue",
+    "ticket_uuid": uuid.uuid4(),
 }
 
 

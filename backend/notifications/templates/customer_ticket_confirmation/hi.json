@@ -1,0 +1,5 @@
+{
+  "subject": "[{business_name}] आपका अनुरोध प्राप्त हुआ ({ticket_number})",
+  "body_text": "नमस्ते,\n\n{business_name} से संपर्क करने के लिए धन्यवाद। आपका अनुरोध हमारी सहायता टीम को भेज दिया गया है।\n\nटिकट नंबर: {ticket_number}\n\nआपका संदेश:\n{issue}\n\nहमारी टीम इसी ईमेल पर आपको जवाब देगी।\n\nयदि आपने यह अनुरोध नहीं किया है, तो आप इस ईमेल को अनदेखा कर सकते हैं।\n\n— {business_name}\n",
+  "body_html": "<!doctype html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\"></head><body dir=\"{dir}\" style=\"font-family: Arial, sans-serif; line-height: 1.5;\"><p>नमस्ते,</p><p>{business_name} से संपर्क करने के लिए धन्यवाद। आपका अनुरोध हमारी सहायता टीम को भेज दिया गया है।</p><p><strong>टिकट नंबर:</strong> {ticket_number}</p><p><strong>आपका संदेश:</strong><br>{issue}</p><p>हमारी टीम इसी ईमेल पर आपको जवाब देगी।</p><p style=\"color: #666666; font-size: 12px;\">यदि आपने यह अनुरोध नहीं किया है, तो आप इस ईमेल को अनदेखा कर सकते हैं।</p><p>— {business_name}</p></body></html>"
+}

@@ -180,17 +180,21 @@ async def notify_human_team(ticket_id: str, summary: str) -> str:
     return await notify_for_ticket(ticket)
 
 
-_notification_tasks: set[asyncio.Task[str]] = set()
+_notification_tasks: set[asyncio.Task[object]] = set()
 
 
 def schedule_ticket_notifications(ticket: Ticket) -> None:
     """Spec 7.3 step 9: notifications run after commit, in the background;
     failures never block the ticket or the chat reply (reconciliation
-    retries them). Replaced by the templated customer + team emails in
-    20.5/20.6."""
-    task = asyncio.get_running_loop().create_task(notify_for_ticket(ticket))
-    _notification_tasks.add(task)
-    task.add_done_callback(_notification_tasks.discard)
+    retries them): the customer confirmation (17.2) and the team
+    notification (17.3)."""
+    from backend.notifications.customer import send_customer_confirmation
+
+    loop = asyncio.get_running_loop()
+    for coro in (send_customer_confirmation(ticket), notify_for_ticket(ticket)):
+        task = loop.create_task(coro)
+        _notification_tasks.add(task)
+        task.add_done_callback(_notification_tasks.discard)
 
 
 async def notify_for_ticket(ticket: Ticket) -> str:
