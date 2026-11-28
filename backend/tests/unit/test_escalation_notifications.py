@@ -10,7 +10,7 @@ import pytest
 
 from backend.db import repository
 from backend.db.connection import AsyncSessionLocal
-from backend.db.models import Ticket
+from backend.db.models import DeliveryStatus, Ticket
 from backend.services import escalation_service, notification_reconciliation
 
 
@@ -48,7 +48,7 @@ async def test_notify_for_ticket_sets_sent_status_on_success(monkeypatch):
 
         async with AsyncSessionLocal() as db:
             ticket = await repository.get_ticket_by_ticket_id(db, ticket_id)
-        assert ticket.notification_status == "SENT"
+        assert ticket.team_notification_status == DeliveryStatus.SENT
         assert ticket.notification_retry_count == 0
     finally:
         await _delete_ticket(ticket_id)
@@ -70,7 +70,7 @@ async def test_notify_for_ticket_sets_failed_status_and_increments_retry_count(m
 
         async with AsyncSessionLocal() as db:
             ticket = await repository.get_ticket_by_ticket_id(db, ticket_id)
-        assert ticket.notification_status == "FAILED"
+        assert ticket.team_notification_status == DeliveryStatus.FAILED
         assert ticket.notification_retry_count == 1
     finally:
         await _delete_ticket(ticket_id)
@@ -155,6 +155,6 @@ async def test_run_periodic_reconciliation_retries_a_failed_ticket_and_can_succe
 
         async with AsyncSessionLocal() as db:
             ticket = await repository.get_ticket_by_ticket_id(db, ticket_id)
-        assert ticket.notification_status == "SENT"
+        assert ticket.team_notification_status == DeliveryStatus.SENT
     finally:
         await _delete_ticket(ticket_id)

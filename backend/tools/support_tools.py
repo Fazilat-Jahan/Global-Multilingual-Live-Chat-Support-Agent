@@ -23,11 +23,8 @@ async def create_support_ticket(
     conversation_id = (
         uuid.UUID(support_context.conversation_id) if support_context and support_context.conversation_id else None
     )
-    customer_reference = support_context.customer_id if support_context else None
-
-    return await escalation_service.create_ticket(
-        conversation_id, reason, summary, priority, customer_reference=customer_reference
-    )
+    # The customer's email is collected and validated by the v2.0 tool (20.3).
+    return await escalation_service.create_ticket(conversation_id, reason, summary, priority)
 
 
 @function_tool

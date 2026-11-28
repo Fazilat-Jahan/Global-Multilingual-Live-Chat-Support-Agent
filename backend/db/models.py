@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, Sequence, String, Text, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -27,6 +27,26 @@ class TicketStatus(str, enum.Enum):
     IN_PROGRESS = "IN_PROGRESS"
     RESOLVED = "RESOLVED"
     CLOSED = "CLOSED"
+
+
+class TicketPriority(str, enum.Enum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    URGENT = "urgent"
+
+
+class DeliveryStatus(str, enum.Enum):
+    """Spec 11.1: customer_email_status / team_notification_status."""
+
+    PENDING = "PENDING"
+    SENT = "SENT"
+    FAILED = "FAILED"
+
+
+def format_ticket_number(number: int) -> str:
+    """Spec 11.1: ticket numbers are displayed as T-000142."""
+    return f"T-{number:06d}"
 
 
 def _utcnow() -> datetime:
@@ -79,29 +99,57 @@ class Message(Base):
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
 
 
+ticket_number_seq = Sequence("ticket_number_seq")
+
+
 class Ticket(Base):
+    """Spec 11.1 (v2.0). customer_email is required by the ticket service;
+    the column stays nullable for v1 rows that never had one (expand phase)."""
+
     __tablename__ = "tickets"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    number: Mapped[int] = mapped_column(
+        Integer, ticket_number_seq, server_default=ticket_number_seq.next_value(), unique=True, index=True
+    )
+    # v1 identifier (TCK-xxxxxxxx), kept until the code moves to `number` (20.3).
     ticket_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
     tenant_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("conversations.id"), nullable=True, index=True
     )
-    priority: Mapped[str] = mapped_column(String(16), default="normal")
-    reason: Mapped[str] = mapped_column(String(256))
+    status: Mapped[TicketStatus] = mapped_column(
+        SAEnum(TicketStatus, name="ticket_status"), default=TicketStatus.OPEN, index=True
+    )
+    priority: Mapped[TicketPriority] = mapped_column(
+        SAEnum(TicketPriority, name="ticket_priority", values_callable=lambda e: [m.value for m in e]),
+        default=TicketPriority.NORMAL,
+        index=True,
+    )
+    customer_email: Mapped[str | None] = mapped_column(Text, nullable=True)
+    customer_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    customer_language: Mapped[str] = mapped_column(String(16), default="en", index=True)
+    issue_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary: Mapped[str] = mapped_column(Text)
-    customer_reference: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    status: Mapped[TicketStatus] = mapped_column(SAEnum(TicketStatus, name="ticket_status"), default=TicketStatus.OPEN)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
-    assigned_to: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # Spec 17.1: "SENT" once at least one channel (Email/Slack) delivers
-    # successfully, "FAILED" if none do — never blocks the escalation flow,
-    # the ticket row above is created either way. None until the first
-    # notify_human_team call. backend.services.notification_reconciliation
-    # retries FAILED tickets up to notification_retry_count == 3.
-    notification_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    reason: Mapped[str] = mapped_column(String(256))
+    # FK to staff_users is added in 21.1 when that table exists.
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    customer_email_status: Mapped[DeliveryStatus] = mapped_column(
+        SAEnum(DeliveryStatus, name="delivery_status"), default=DeliveryStatus.PENDING
+    )
+    # Spec 17.1/17.3: SENT once a team channel delivered, FAILED if none did;
+    # notification_reconciliation retries FAILED up to notification_retry_count == 3.
+    team_notification_status: Mapped[DeliveryStatus] = mapped_column(
+        SAEnum(DeliveryStatus, name="delivery_status"), default=DeliveryStatus.PENDING
+    )
     notification_retry_count: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def display_number(self) -> str:
+        return format_ticket_number(self.number)
 
 
 class KnowledgeDocument(Base):

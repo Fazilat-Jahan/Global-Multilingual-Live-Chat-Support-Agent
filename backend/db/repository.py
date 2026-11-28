@@ -6,7 +6,16 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
-from backend.db.models import Conversation, ConversationStatus, LlmUsageDaily, Message, Ticket, TicketStatus
+from backend.db.models import (
+    Conversation,
+    ConversationStatus,
+    DeliveryStatus,
+    LlmUsageDaily,
+    Message,
+    Ticket,
+    TicketPriority,
+    TicketStatus,
+)
 from backend.observability import metrics
 
 _settings = get_settings()
@@ -208,13 +217,13 @@ async def delete_conversation_data(db: AsyncSession, conversation_id: uuid.UUID)
 
 
 async def nullify_ticket_pii_for_conversation(db: AsyncSession, conversation_id: uuid.UUID) -> int:
-    """Spec 16.1 data-deletion request: nullifies customer_reference on
-    every ticket tied to the conversation being deleted. Returns the
-    number of tickets updated."""
+    """Spec 16.1 data-deletion request: nullifies the customer's personal
+    data (email, name, own-words issue) on every ticket tied to the
+    conversation being deleted. Returns the number of tickets updated."""
     result = await db.execute(
         update(Ticket)
         .where(Ticket.tenant_id == _settings.tenant_id, Ticket.conversation_id == conversation_id)
-        .values(customer_reference=None)
+        .values(customer_email=None, customer_name=None, issue_description=None)
     )
     await db.commit()
     return result.rowcount or 0
@@ -228,7 +237,10 @@ async def create_ticket(
     reason: str,
     summary: str,
     priority: str,
-    customer_reference: str | None = None,
+    customer_email: str | None = None,
+    customer_name: str | None = None,
+    customer_language: str = "en",
+    issue_description: str | None = None,
 ) -> Ticket:
     ticket = Ticket(
         ticket_id=ticket_id,
@@ -236,8 +248,11 @@ async def create_ticket(
         conversation_id=conversation_id,
         reason=reason,
         summary=summary,
-        priority=priority,
-        customer_reference=customer_reference,
+        priority=TicketPriority(priority),
+        customer_email=customer_email,
+        customer_name=customer_name,
+        customer_language=customer_language,
+        issue_description=issue_description,
     )
     db.add(ticket)
     await db.commit()
@@ -259,7 +274,7 @@ async def update_ticket_notification_status(
     ticket = await get_ticket_by_ticket_id(db, ticket_id)
     if ticket is None:
         return
-    ticket.notification_status = status
+    ticket.team_notification_status = DeliveryStatus(status)
     if increment_retry:
         ticket.notification_retry_count += 1
     await db.commit()
@@ -271,7 +286,7 @@ async def list_tickets_needing_notification_retry(db: AsyncSession, *, max_retri
     result = await db.execute(
         select(Ticket).where(
             Ticket.tenant_id == _settings.tenant_id,
-            Ticket.notification_status == "FAILED",
+            Ticket.team_notification_status == DeliveryStatus.FAILED,
             Ticket.notification_retry_count < max_retries,
         )
     )

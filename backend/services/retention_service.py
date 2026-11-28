@@ -56,7 +56,7 @@ async def run_periodic_retention_enforcement() -> None:
 
 async def delete_conversation_data(conversation_id: uuid.UUID) -> dict[str, int]:
     """Spec 16.1 data-deletion request, for one conversation: soft-deletes
-    all its messages and nullifies customer_reference on its tickets.
+    all its messages and nullifies customer email/name/issue on its tickets.
     Removing "embeddings containing customer data from Qdrant" (spec 16.1)
     is a no-op here by design, not an omission: Qdrant only ever holds
     knowledge-base content (FAQ/policy/product docs) in this system, never

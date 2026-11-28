@@ -45,7 +45,7 @@ async def create_ticket(
     reason: str,
     summary: str,
     priority: str,
-    customer_reference: str | None = None,
+    customer_email: str | None = None,
 ) -> str:
     """Persists a new support ticket and returns its human-readable ticket_id."""
     ticket_id = f"TCK-{uuid.uuid4().hex[:8].upper()}"
@@ -58,13 +58,13 @@ async def create_ticket(
             reason=reason,
             summary=summary,
             priority=priority,
-            customer_reference=customer_reference,
+            customer_email=customer_email,
         )
     logger.info("Postgres create_ticket completed (ticket_id=%s)", ticket_id)
     return ticket_id
 
 
-def _send_email_sync(ticket_id: str, summary: str, priority: str, reason: str, customer_reference: str | None) -> None:
+def _send_email_sync(ticket_id: str, summary: str, priority: str, reason: str, customer_email: str | None) -> None:
     message = EmailMessage()
     message["Subject"] = f"[Support Ticket {ticket_id}] {reason} (priority: {priority})"
     message["From"] = settings.smtp_user
@@ -75,7 +75,7 @@ def _send_email_sync(ticket_id: str, summary: str, priority: str, reason: str, c
     message.set_content(
         "New support ticket created.\n\n"
         f"Ticket: {ticket_id}\nPriority: {priority}\nReason: {reason}\n"
-        f"Customer reference: {customer_reference or 'n/a'}\n"
+        f"Customer email: {customer_email or 'n/a'}\n"
         f"Ticket details: /tickets/{ticket_id}\n\nSummary:\n{summary}"
     )
 
@@ -101,20 +101,20 @@ async def _retry_with_backoff(label: str, ticket_id: str, attempt_fn) -> bool:
 
 
 async def send_email_notification(
-    ticket_id: str, summary: str, priority: str, reason: str, customer_reference: str | None = None
+    ticket_id: str, summary: str, priority: str, reason: str, customer_email: str | None = None
 ) -> bool:
     if not (settings.smtp_host and settings.smtp_user and settings.smtp_password):
         logger.info("SMTP not configured — skipping email notification for ticket %s", ticket_id)
         return False
 
     async def _attempt() -> None:
-        await asyncio.to_thread(_send_email_sync, ticket_id, summary, priority, reason, customer_reference)
+        await asyncio.to_thread(_send_email_sync, ticket_id, summary, priority, reason, customer_email)
 
     return await _retry_with_backoff("SMTP send", ticket_id, _attempt)
 
 
 def _slack_block_kit_payload(
-    ticket_id: str, summary: str, priority: str, reason: str, customer_reference: str | None
+    ticket_id: str, summary: str, priority: str, reason: str, customer_email: str | None
 ) -> dict:
     """Spec 17.1: Slack Block Kit message, not a plain `text` payload."""
     return {
@@ -128,7 +128,7 @@ def _slack_block_kit_payload(
                 "fields": [
                     {"type": "mrkdwn", "text": f"*Priority:*\n{priority}"},
                     {"type": "mrkdwn", "text": f"*Reason:*\n{reason}"},
-                    {"type": "mrkdwn", "text": f"*Customer reference:*\n{customer_reference or 'n/a'}"},
+                    {"type": "mrkdwn", "text": f"*Customer email:*\n{customer_email or 'n/a'}"},
                     {"type": "mrkdwn", "text": f"*Ticket:*\n/tickets/{ticket_id}"},
                 ],
             },
@@ -138,13 +138,13 @@ def _slack_block_kit_payload(
 
 
 async def send_slack_notification(
-    ticket_id: str, summary: str, priority: str, reason: str, customer_reference: str | None = None
+    ticket_id: str, summary: str, priority: str, reason: str, customer_email: str | None = None
 ) -> bool:
     if not settings.slack_webhook_url:
         logger.info("Slack webhook not configured — skipping Slack notification for ticket %s", ticket_id)
         return False
 
-    payload = _slack_block_kit_payload(ticket_id, summary, priority, reason, customer_reference)
+    payload = _slack_block_kit_payload(ticket_id, summary, priority, reason, customer_email)
 
     async def _attempt() -> None:
         async with httpx.AsyncClient(timeout=_NOTIFY_TIMEOUT_SECONDS) as client:
@@ -164,7 +164,7 @@ async def notify_human_team(ticket_id: str, summary: str) -> str:
     + Slack notifications. Never raises — failures are logged server-side
     and reflected only in the returned status string, never as an exception
     that could surface a traceback to the customer. Spec 17.1: records
-    notification_status ("SENT" if at least one channel delivered, "FAILED"
+    team_notification_status ("SENT" if at least one channel delivered, "FAILED"
     if none did) on the ticket row — a FAILED ticket never blocks this
     return, but becomes eligible for backend.services.notification_reconciliation.
     """
@@ -183,10 +183,10 @@ async def notify_human_team(ticket_id: str, summary: str) -> str:
 async def notify_for_ticket(ticket: Ticket) -> str:
     email_ok, slack_ok = await asyncio.gather(
         send_email_notification(
-            ticket.ticket_id, ticket.summary, ticket.priority, ticket.reason, ticket.customer_reference
+            ticket.ticket_id, ticket.summary, ticket.priority.value, ticket.reason, ticket.customer_email
         ),
         send_slack_notification(
-            ticket.ticket_id, ticket.summary, ticket.priority, ticket.reason, ticket.customer_reference
+            ticket.ticket_id, ticket.summary, ticket.priority.value, ticket.reason, ticket.customer_email
         ),
     )
 

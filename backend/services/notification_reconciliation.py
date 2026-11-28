@@ -1,5 +1,5 @@
 """Spec 17.1 reconciliation task: every 15 minutes, retries escalation
-notifications (Email/Slack) for tickets whose notification_status is
+notifications (Email/Slack) for tickets whose team_notification_status is
 "FAILED", up to MAX_RECONCILIATION_RETRIES additional attempts each.
 Started as a FastAPI background task via asyncio.create_task() on startup
 (see backend/main.py) — not a separate worker process, per MVP scope.

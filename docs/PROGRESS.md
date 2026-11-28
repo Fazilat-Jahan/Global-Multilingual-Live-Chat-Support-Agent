@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 20 (Phase 19 PR #1 open, `ci.yml` green)
-- **Next chunk:** 20.1
+- **Next chunk:** 20.2
 - **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
@@ -58,7 +58,7 @@
 | 19.14a LLM provider metadata, metrics, /health llm | done | (this commit) | `test_llm_observability.py` (9): turn holder records the answering provider → `metadata.llm_provider/llm_model`; `llm_requests_total{provider,model,status}` and `llm_failover_total{from,to,reason}` increment on a quota failover; `/metrics` scrape shows both series; `/health` llm ok/degraded/down from provider states; read-only health check never claims the half-open probe. CI-equivalent unit+guardrails 355 passed 94.9%, integration 35 passed; pyright 0 | D-014 |
 | 19.14b llm_usage_daily table + team alerts | done | (this commit) | migration round trip on local Postgres: `alembic upgrade head` → `downgrade -1` → `c823c17d759f` → `upgrade head` → `a1f3c9e2b7d4 (head)`; `integration/test_llm_usage_db.py` (upsert per provider/model/day: requests 3, failures 1, tokens summed; never raises); `test_llm_alerts_and_usage_hooks.py` (auth alert once/provider/hour, fallback alert after 5 min, primary resets timer, Redis + Redis-down; model fires usage/alert hooks with tokens); tenant inspection test covers the upsert. CI-equivalent unit+guardrails 367+ passed, integration 37 passed; pyright 0 | D-015 |
 | 19.15 Phase 19 gate | done (⚠ external live items; PR blocked) | (this commit) | see "Phase 19 acceptance" below | degraded message translated (en/es/fr/ar/ur/hi; native review in 27.4); `.env.example` has EMBEDDING_* |
-| 20.1 Ticket model changes + migration | todo | | | |
+| 20.1 Ticket model changes + migration | done | (this commit) | local Postgres: `alembic upgrade head` → `downgrade -1` → `upgrade head` → `b7e2d4f1a9c3 (head)`; `integration/test_ticket_v2_migration.py` seeds v1 rows at `a1f3c9e2b7d4`, upgrades (number by creation order, email reference → `customer_email`, non-email dropped, `HIGH`→`high`, unknown→`normal`, `assigned_to` NULL, NULL→`PENDING`) and downgrades (v1 columns restored); `test_ticket_model.py`; CI-equivalent unit+guardrails 375 passed 93.0%, integration 38 passed; pyright 0 | D-016 |
 | 20.2 ticket_service, duplicates, ticket limits | todo | | | |
 | 20.3 create_support_ticket tool + guardrail | todo | | | |
 | 20.4 Escalation Agent instructions + WS ticket_number | todo | | | |
