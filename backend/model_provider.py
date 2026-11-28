@@ -118,17 +118,31 @@ def get_llm_client() -> AsyncOpenAI:
     )
 
 
-@lru_cache(maxsize=1)
-def get_embedding_client() -> AsyncOpenAI:
-    """The embeddings client (same Gemini OpenAI-compatible base_url), built
-    on first use. 15 s timeout: embed_query() runs inside a 5 s wait_for in
-    retrieval, but bounding the client itself guarantees the network call
-    unwinds even if cancellation doesn't propagate promptly."""
+def _embedding_client(api_key: str) -> AsyncOpenAI:
     return AsyncOpenAI(
-        api_key=_require_gemini_key(),
+        api_key=api_key,
         base_url=GEMINI_OPENAI_BASE_URL,
         http_client=build_traced_http_client("gemini-embed", 15.0),
     )
+
+
+@lru_cache(maxsize=1)
+def get_embedding_fallback_client() -> AsyncOpenAI | None:
+    """Same embedding model on EMBEDDING_FALLBACK_API_KEY (spec 6.1.1), or
+    None when no fallback key is configured."""
+    key = get_settings().embedding_fallback_api_key
+    return _embedding_client(key) if key else None
+
+
+@lru_cache(maxsize=1)
+def get_embedding_client() -> AsyncOpenAI:
+    """The primary embeddings client (EMBEDDING_API_KEY, else the provider-#1
+    / GEMINI_API_KEY key), built on first use. 15 s timeout bounds the
+    network call even if a caller's cancellation doesn't propagate."""
+    key = get_settings().primary_embedding_api_key
+    if not key:
+        raise LLMConfigError("GEMINI_API_KEY is not set")
+    return _embedding_client(key)
 
 
 # The ONLY model object agents use (CLAUDE.md §5 rule 3): the fallback chain

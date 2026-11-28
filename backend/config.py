@@ -20,7 +20,12 @@ class Settings(BaseSettings):
 
     # LLM provider. Spec 6.1 / 22.1: MODEL_NAME is the documented name and is
     # really read from the environment (GEMINI_MODEL_NAME kept as an alias).
-    gemini_api_key: str = ""
+    # Spec 22.1: LLM_1_API_KEY is canonical for provider #1; GEMINI_API_KEY alias.
+    gemini_api_key: str = Field(default="", validation_alias=AliasChoices("LLM_1_API_KEY", "GEMINI_API_KEY"))
+    # Spec 6.1.1 query embeddings: paid key (default = provider #1 key), then
+    # the free Gemini key — always the SAME embedding model (G11).
+    embedding_api_key: str = ""
+    embedding_fallback_api_key: str = ""
     gemini_model_name: str = Field(
         default="gemini-flash-latest", validation_alias=AliasChoices("MODEL_NAME", "GEMINI_MODEL_NAME")
     )
@@ -113,6 +118,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @property
+    def primary_embedding_api_key(self) -> str:
+        return self.embedding_api_key or self.gemini_api_key
 
     @property
     def migration_database_url(self) -> str:

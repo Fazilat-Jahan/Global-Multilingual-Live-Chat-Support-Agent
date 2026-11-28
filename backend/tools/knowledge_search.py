@@ -11,11 +11,10 @@ from backend.rag.retrieval import KnowledgeBaseUnavailableError, search
 logger = logging.getLogger(__name__)
 
 NO_RESULTS_MESSAGE = "NO_RELEVANT_INFORMATION_FOUND"
-# Distinct from NO_RESULTS_MESSAGE: this means Qdrant itself is down/timing
-# out, not that the knowledge base lacks an answer. The RAG Agent's
-# instructions translate this into the spec's reference customer message
-# rather than the "I don't have enough information" abstention reply.
-UNAVAILABLE_MESSAGE = "KNOWLEDGE_BASE_TEMPORARILY_UNAVAILABLE"
+# Spec 6.1.1 / 7.2: distinct from NO_RESULTS_MESSAGE — the knowledge base
+# can't be reached right now (both embedding keys failed, or Qdrant is down),
+# not that it lacks an answer. The RAG Agent offers a ticket instead.
+UNAVAILABLE_MESSAGE = "KB_UNAVAILABLE"
 
 
 @function_tool
