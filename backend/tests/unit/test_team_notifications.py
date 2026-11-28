@@ -149,7 +149,12 @@ async def test_total_failure_then_reconciliation_resends_both(configured, record
     failed = await team.notify_team(_ticket())
     assert (failed.email, failed.slack, failed.overall) == (DeliveryStatus.FAILED,) * 3
 
-    stored = _ticket(team_email_status=DeliveryStatus.FAILED, team_slack_status=DeliveryStatus.FAILED)
+    stored = _ticket(
+        team_email_status=DeliveryStatus.FAILED,
+        team_slack_status=DeliveryStatus.FAILED,
+        team_notification_status=DeliveryStatus.FAILED,
+        customer_email_status=DeliveryStatus.SENT,
+    )
     recorder.email_ok = recorder.slack_ok = True
 
     async def list_failed(_db: Any, *, max_retries: int) -> list[Ticket]:

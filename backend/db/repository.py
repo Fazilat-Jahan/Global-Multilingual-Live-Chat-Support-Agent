@@ -296,12 +296,14 @@ async def update_team_notification(
 
 
 async def list_tickets_needing_notification_retry(db: AsyncSession, *, max_retries: int) -> list[Ticket]:
-    """Spec 17.3 reconciliation: tickets whose team notification FAILED (on
-    any channel) and haven't exhausted their retry budget yet."""
+    """Spec 17.3 reconciliation: tickets whose team notification (any
+    channel) or customer confirmation FAILED and haven't exhausted their
+    retry budget yet."""
     result = await db.execute(
         select(Ticket).where(
             Ticket.tenant_id == _settings.tenant_id,
-            Ticket.team_notification_status == DeliveryStatus.FAILED,
+            (Ticket.team_notification_status == DeliveryStatus.FAILED)
+            | (Ticket.customer_email_status == DeliveryStatus.FAILED),
             Ticket.notification_retry_count < max_retries,
         )
     )
@@ -435,6 +437,15 @@ async def set_conversation_escalated(db: AsyncSession, conversation_id: uuid.UUI
         .where(Conversation.id == conversation_id, Conversation.tenant_id == _settings.tenant_id)
         .values(status=ConversationStatus.ESCALATED, escalated_at=datetime.now(UTC))
     )
+
+
+async def increment_notification_retry(db: AsyncSession, ticket_uuid: uuid.UUID) -> None:
+    await db.execute(
+        update(Ticket)
+        .where(Ticket.id == ticket_uuid, Ticket.tenant_id == _settings.tenant_id)
+        .values(notification_retry_count=Ticket.notification_retry_count + 1)
+    )
+    await db.commit()
 
 
 async def set_customer_email_status(db: AsyncSession, ticket_uuid: uuid.UUID, status: DeliveryStatus) -> None:

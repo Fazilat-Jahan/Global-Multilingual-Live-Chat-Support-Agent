@@ -5,12 +5,13 @@
 > Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
 
 ## Current
-- **Phase:** 20 (Phase 19 PR #1 open, `ci.yml` green)
-- **Next chunk:** 20.8
+- **Phase:** 21 (Phase 19 PR #1 and Phase 20 PR open)
+- **Next chunk:** 21.1 (branch `phase/21-staff-api` from `phase/20-escalation-email`)
 - **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
 - **Live LLM gates (19.11, 19.15 criteria 27–28)** — the only key available locally is a free Gemini key whose daily quota is exhausted (`429 RESOURCE_EXHAUSTED`, 20 requests/day). To run the forced-provider gate (`LLM_FORCE_PROVIDER=<n> pytest backend/tests/agents/ -m live_llm`) and the staging "primary over quota → provider #2 answers + one alert" test, provide: a paid Gemini key (`LLM_1_API_KEY`), and keys for each fallback you want enabled (`LLM_2_*` free Gemini key from a separate Google project, `LLM_3_*` Groq, `LLM_4_*` OpenRouter), plus a staging deployment and `SLACK_WEBHOOK_URL` or SMTP to receive the alert.
+- **Email deliverability (20.8)** — set `SMTP_HOST=smtp-relay.brevo.com` with Brevo SMTP login/key, a Brevo-verified `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`, `SUPPORT_REPLY_TO`, and SPF/DKIM/DMARC records for the sending domain; then confirm a test confirmation lands in a Gmail and an Outlook inbox (not spam). A test message (subject starting `[TEST]`, ticket T-999999) was sent to your `ESCALATION_EMAIL_TO` on 2026-11-28 — please check whether it arrived and where. Optional: `SLACK_WEBHOOK_URL` to verify the Slack message.
 - **GitHub Actions secret `GEMINI_API_KEY`** — Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI. Unblocks: live part of 19.0 and every live-LLM gate.
 
 ## Baseline (filled in 19.1)
@@ -21,6 +22,16 @@
 | rag | 11 passed (after `python -m backend.rag.ingestion --mode full`: 14 chunks) | `pytest backend/tests/rag/` (local docker + dev Gemini key) |
 | agents (live) | ⚠ external: 1 passed, 7 skipped, 7 failed — Gemini free tier `429 RESOURCE_EXHAUSTED` (20 requests/day) | `pytest backend/tests/agents/` |
 | frontend lint/tsc/build | clean / clean / build OK | `npm run lint && npx tsc --noEmit && npm run build` |
+
+## Phase 20 acceptance (spec §25) — evidence 2026-11-28
+| Criterion | Status | Evidence |
+|---|---|---|
+| Live: human request (en, ur, ur-Latn, ar) → email asked → ticket row → customer email in language with Reply-To → team email + Slack with dashboard link | ⚠ external (live LLM) / ✅ deterministic parts | `pytest backend/tests/agents/test_escalation_live.py` → 4 skipped (dev Gemini key: quota 429, no other provider); ticket row fields `integration/test_ticket_service.py`; 7-language templates + Reply-To `test_notifications_email.py`; team email/Slack + link `test_team_notifications.py` |
+| Invalid email → re-asked; after 2 failures → fallback contact | ✅ instructions + guardrail / ⚠ live | `test_escalation_flow.py` (result handling, "After 2 invalid attempts", SUPPORT_REPLY_TO); `test_support_tools.py` (TICKET_INVALID_EMAIL) |
+| Second escalation in same session → existing number, no new row | ✅ | `integration/test_ticket_service.py::test_duplicate_escalation_returns_existing_ticket` |
+| SMTP down → ticket created, chat reply sent, status FAILED, reconciliation sends later | ✅ | `integration/test_smtp_down_reconciliation.py` (tool returns `TICKET_CREATED`, both statuses FAILED, SMTP back → one pass delivers customer + team email, nothing left to retry) |
+| Prompt injection cannot change recipients or bodies | ✅ | `test_support_tools.py` (schema has no recipient/body params; comma/CRLF `Bcc:` emails rejected; injected text keeps the validated recipient) |
+| Real Brevo send to Gmail + Outlook (not spam) with SPF/DKIM | ⚠ external | one real send via the configured SMTP (not Brevo; `EMAIL_FROM_ADDRESS` unset) to `ESCALATION_EMAIL_TO` was accepted (`email_sent … attempt 1`); inbox placement, Brevo account, verified sender and SPF/DKIM need the user |
 
 ## Phase 19 acceptance (spec §25) — evidence 2026-11-28
 | Criterion | Status | Evidence |
@@ -65,7 +76,7 @@
 | 20.5 SMTP transport + customer templates (7 langs) | done | (this commit) | `test_notifications_email.py` (18): local aiosmtpd server with AUTH receives multipart mail with From/Reply-To and no header injection; unreachable server → 4 attempts with 2/4/8 s backoff; unconfigured → skipped; render for all 7 languages (number, business, escaped issue, `dir=rtl` for ar/ur only); `en` fallback; 500-char truncation; status SENT/FAILED recorded; end-to-end Arabic confirmation through fake SMTP. CI-equivalent unit+guardrails 448 passed 93.6%, integration 46 passed; pyright 0 | D-020; new dev dep aiosmtpd |
 | 20.6 Team email + Slack + reconciliation | done | (this commit) | `test_team_notifications.py` (9): dashboard link + comma-separated recipients; team email fields, escaped customer text, Reply-To customer; Slack Block Kit with dashboard button; success → both SENT; partial failure → FAILED and reconciliation resends only Slack; total failure → one reconciliation pass resends both; unconfigured → NULL/FAILED; Slack retries via MockTransport; integration: per-channel status stored + picked up for retry; migration `c4d8e1f7a2b6` up/down/up on local Postgres. CI-equivalent unit+guardrails 451 passed 93.6%, integration 47 passed; pyright 0 | D-021 |
 | 20.7 EscalationCard + fallback ticket form/endpoint | done | (this commit) | `test_fallback_ticket_endpoint.py` (17: token required / wrong-session token 401, created 201 + notifications scheduled, already_exists 200, rate-limited 429 + Retry-After, 422 invalid email / missing issue, safe 500, body bounds, dev-without-secret vs production, degraded reply flagged); `integration/test_fallback_ticket_db.py` (ticket on the session's conversation, fixed staff summary, ESCALATED); widget EscalationCard + FallbackTicketForm: `npm run lint`, `npx tsc --noEmit`, `npm run build` clean; CI-equivalent unit+guardrails 466 passed 93.4%, integration 48 passed | D-022 (route recorded) |
-| 20.8 Phase 20 gate | todo | | | |
+| 20.8 Phase 20 gate | done (⚠ external live items) | (this commit) | see "Phase 20 acceptance" below | reconciliation now also retries FAILED customer confirmations (one retry count per pass) |
 | 21.1 Staff tables, staff_auth, create_admin | todo | | | |
 | 21.2 Auth endpoints, lockout, reset, invite | todo | | | |
 | 21.3 Ticket staff endpoints + audit + sync | todo | | | |
@@ -108,5 +119,6 @@
 
 ## Session log
 _One line per session: date · chunks completed · anything notable._
+- 2026-11-28 · 20.1–20.8 on phase/20-escalation-email; live LLM still quota-blocked; real SMTP test send accepted.
 - 2026-11-28 · pushed phase/19, opened PR #1, `ci.yml` green first run; no `LLM_2_*` in .env (names checked only) → live agent tests not re-run.
 - 2026-11-27/28 · 19.0–19.15 (19.2+19.3 one commit; 19.14 split a/b) · no GitHub credentials here: nothing pushed, no PR, CI never ran on GitHub; live LLM checks blocked by exhausted free Gemini quota.

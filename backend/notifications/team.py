@@ -133,8 +133,10 @@ async def send_slack(ticket: Ticket) -> bool:
     return False
 
 
-async def notify_team(ticket: Ticket) -> TeamNotificationResult:
-    """Never raises. Attempts every configured channel that isn't SENT yet."""
+async def notify_team(ticket: Ticket, *, count_retry: bool = True) -> TeamNotificationResult:
+    """Never raises. Attempts every configured channel that isn't SENT yet.
+    count_retry=False lets the reconciliation pass count one retry per
+    ticket across team + customer emails."""
     email_status = ticket.team_email_status
     slack_status = ticket.team_slack_status
     try:
@@ -174,7 +176,7 @@ async def notify_team(ticket: Ticket) -> TeamNotificationResult:
                 email_status=email_status,
                 slack_status=slack_status,
                 overall=overall,
-                increment_retry=overall == DeliveryStatus.FAILED,
+                increment_retry=count_retry and overall == DeliveryStatus.FAILED,
             )
     except Exception:
         logger.exception("team_notification_status_update_failed: %s", ticket.display_number)

@@ -1,6 +1,7 @@
-"""Spec 17.3 reconciliation task: every 15 minutes, resends the team
-notification channels (email/Slack) that FAILED for a ticket, up to
-MAX_RECONCILIATION_RETRIES attempts each; channels already SENT are skipped.
+"""Spec 17.3 reconciliation task: every 15 minutes, resends what FAILED for
+a ticket — team notification channels (email/Slack; channels already SENT
+are skipped) and the customer confirmation — up to MAX_RECONCILIATION_RETRIES
+passes per ticket.
 Started as a FastAPI background task via asyncio.create_task() on startup
 (see backend/main.py) — not a separate worker process, per MVP scope.
 """
@@ -8,13 +9,31 @@ Started as a FastAPI background task via asyncio.create_task() on startup
 import asyncio
 import logging
 
+from backend.db import repository
 from backend.db.connection import AsyncSessionLocal
+from backend.db.models import DeliveryStatus, Ticket
 from backend.db.repository import list_tickets_needing_notification_retry
+from backend.notifications.customer import send_customer_confirmation
 from backend.notifications.team import MAX_RECONCILIATION_RETRIES, notify_team
 
 logger = logging.getLogger(__name__)
 
 RECONCILIATION_INTERVAL_SECONDS = 15 * 60  # 15 minutes
+
+
+async def retry_ticket_notifications(ticket: Ticket) -> bool:
+    """One reconciliation attempt for one ticket. Returns True when nothing
+    is left FAILED; otherwise counts one retry."""
+    still_failed = False
+    if ticket.team_notification_status == DeliveryStatus.FAILED:
+        team_result = await notify_team(ticket, count_retry=False)
+        still_failed |= team_result.overall == DeliveryStatus.FAILED
+    if ticket.customer_email_status == DeliveryStatus.FAILED and ticket.customer_email:
+        still_failed |= await send_customer_confirmation(ticket) == DeliveryStatus.FAILED
+    if still_failed:
+        async with AsyncSessionLocal() as db:
+            await repository.increment_notification_retry(db, ticket.id)
+    return not still_failed
 
 
 async def run_periodic_reconciliation() -> None:
@@ -34,6 +53,6 @@ async def run_periodic_reconciliation() -> None:
                 continue
             logger.info("Notification reconciliation: retrying %d failed ticket(s)", len(tickets))
             for ticket in tickets:
-                await notify_team(ticket)
+                await retry_ticket_notifications(ticket)
         except Exception:
             logger.exception("Notification reconciliation pass failed — will retry next interval")
