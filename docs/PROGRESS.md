@@ -5,12 +5,13 @@
 > Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
 
 ## Current
-- **Phase:** 19
-- **Next chunk:** 19.0
-- **Branch:** phase/19-cleanup-fallback
+- **Phase:** 20 (phase 19 gate done; PR blocked on push access)
+- **Next chunk:** 20.1 — create branch `phase/20-escalation-email` from `phase/19-cleanup-fallback`
+- **Branch:** phase/19-cleanup-fallback (all phase-19 commits are local only, not pushed)
 
 ## Needs from user (external blockers)
 - **GitHub push access from this machine** — `git push` fails (`could not read Username for 'https://github.com'`) and the `gh` CLI is not installed, so phase branches can't be pushed, PRs can't be opened, and Actions runs can't be watched. Fix: install `gh` and run `! gh auth login` (then `gh auth setup-git`), or configure a git credential. Then push `phase/19-cleanup-fallback`, open the PR. Unblocks: CI-run verification of 19.0 and every phase PR.
+- **Live LLM gates (19.11, 19.15 criteria 27–28)** — the only key available locally is a free Gemini key whose daily quota is exhausted (`429 RESOURCE_EXHAUSTED`, 20 requests/day). To run the forced-provider gate (`LLM_FORCE_PROVIDER=<n> pytest backend/tests/agents/ -m live_llm`) and the staging "primary over quota → provider #2 answers + one alert" test, provide: a paid Gemini key (`LLM_1_API_KEY`), and keys for each fallback you want enabled (`LLM_2_*` free Gemini key from a separate Google project, `LLM_3_*` Groq, `LLM_4_*` OpenRouter), plus a staging deployment and `SLACK_WEBHOOK_URL` or SMTP to receive the alert.
 - **GitHub Actions secret `GEMINI_API_KEY`** — Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI. Unblocks: live part of 19.0 and every live-LLM gate.
 
 ## Baseline (filled in 19.1)
@@ -21,6 +22,21 @@
 | rag | 11 passed (after `python -m backend.rag.ingestion --mode full`: 14 chunks) | `pytest backend/tests/rag/` (local docker + dev Gemini key) |
 | agents (live) | ⚠ external: 1 passed, 7 skipped, 7 failed — Gemini free tier `429 RESOURCE_EXHAUSTED` (20 requests/day) | `pytest backend/tests/agents/` |
 | frontend lint/tsc/build | clean / clean / build OK | `npm run lint && npx tsc --noEmit && npm run build` |
+
+## Phase 19 acceptance (spec §25) — evidence 2026-11-28
+| Criterion | Status | Evidence |
+|---|---|---|
+| No `action_agent`/`order_tools`/`verify_customer`/`verified_customer_ids`; app boots; non-LLM suites green | ✅ | grep over backend/evaluation/frontend src → 0 hits; `uvicorn backend.main:app` with no key → `/health` 503 `{postgres: ok, redis: ok, qdrant: ok, llm: down}`, 0 tracebacks; CI-equivalent unit+guardrails 372 passed 92.9%, integration 37 passed; ruff/format/pyright clean |
+| Triage `handoffs == [rag_agent, escalation_agent]` | ✅ | `test_agent_structure.py` |
+| Fast-fail turn: both rows persisted before `response_completed` | ✅ | `integration/test_persistence_ordering_db.py` |
+| `MODEL_NAME` changes the model used | ✅ | `test_config_aliases.py::test_changing_model_name_changes_the_model_agents_use` |
+| `ENVIRONMENT=production` → secrets validation; `APP_ENV` works with warning | ✅ | `test_config_aliases.py` |
+| Redis stopped → rate limits still reject | ✅ | `test_rate_limit_fallback.py` |
+| Every 9.1 limit has a passing test | ✅ | `test_input_limits.py`, `integration/test_conversation_limit_db.py` |
+| No unauthenticated endpoint returns ticket data | ✅ | `test_input_limits.py` (`/tickets` 404, no ticket route registered) |
+| Staging: primary over quota → streamed answer from #2 same turn, one alert | ⚠ external | fake-provider equivalents pass (`test_fallback_model.py`, `test_streaming_failover.py` end-to-end, `test_llm_alerts_and_usage_hooks.py`); live needs staging + second provider key |
+| All fallback unit tests pass; each enabled provider passes the forced-provider gate | ✅ unit / ⚠ external live | `LLM_FORCE_PROVIDER=1 pytest backend/tests/agents/ -m live_llm` → 14 failed, all `AllProvidersUnavailable` after provider 1's `quota_429` (Redis: `gemini-paid` cooling, reason `quota_429`); no other provider keys exist |
+| All providers disabled → translated degraded message; ticket still possible from widget | ✅ message / ⏳ 20.7 | `test_streaming_failover.py::test_degraded_message_is_in_the_customers_language` + stream test; widget fallback ticket form is chunk 20.7 |
 
 ## Chunks
 
@@ -42,7 +58,7 @@
 | 19.13 Embedding key fallback + cache + KB_UNAVAILABLE | done (⚠ external, 1 live case) | (this commit) | `test_embedding_fallback.py` (11): paid 429 → free key on the same model; missing paid key → fallback; both fail → `EmbeddingUnavailableError` → `search()` raises → tool returns `KB_UNAVAILABLE`; cache hit (normalized query) avoids an API call, 24 h TTL, SHA-256 tenant-prefixed key; Redis outage doesn't block; RAG instructions offer a ticket; key config/aliases. CI-equivalent unit+guardrails 346 passed 94.7%, integration 35 passed; live `pytest backend/tests/rag/` 10/11 passed — first cold query timed out (10 s) on this machine: traced 168 s import, ~38 s client build, 16.7 s Gemini HTTP response | D-013 |
 | 19.14a LLM provider metadata, metrics, /health llm | done | (this commit) | `test_llm_observability.py` (9): turn holder records the answering provider → `metadata.llm_provider/llm_model`; `llm_requests_total{provider,model,status}` and `llm_failover_total{from,to,reason}` increment on a quota failover; `/metrics` scrape shows both series; `/health` llm ok/degraded/down from provider states; read-only health check never claims the half-open probe. CI-equivalent unit+guardrails 355 passed 94.9%, integration 35 passed; pyright 0 | D-014 |
 | 19.14b llm_usage_daily table + team alerts | done | (this commit) | migration round trip on local Postgres: `alembic upgrade head` → `downgrade -1` → `c823c17d759f` → `upgrade head` → `a1f3c9e2b7d4 (head)`; `integration/test_llm_usage_db.py` (upsert per provider/model/day: requests 3, failures 1, tokens summed; never raises); `test_llm_alerts_and_usage_hooks.py` (auth alert once/provider/hour, fallback alert after 5 min, primary resets timer, Redis + Redis-down; model fires usage/alert hooks with tokens); tenant inspection test covers the upsert. CI-equivalent unit+guardrails 367+ passed, integration 37 passed; pyright 0 | D-015 |
-| 19.15 Phase 19 gate | todo | | | |
+| 19.15 Phase 19 gate | done (⚠ external live items; PR blocked) | (this commit) | see "Phase 19 acceptance" below | degraded message translated (en/es/fr/ar/ur/hi; native review in 27.4); `.env.example` has EMBEDDING_* |
 | 20.1 Ticket model changes + migration | todo | | | |
 | 20.2 ticket_service, duplicates, ticket limits | todo | | | |
 | 20.3 create_support_ticket tool + guardrail | todo | | | |
@@ -93,3 +109,4 @@
 
 ## Session log
 _One line per session: date · chunks completed · anything notable._
+- 2026-11-27/28 · 19.0–19.15 (19.2+19.3 one commit; 19.14 split a/b) · no GitHub credentials here: nothing pushed, no PR, CI never ran on GitHub; live LLM checks blocked by exhausted free Gemini quota.

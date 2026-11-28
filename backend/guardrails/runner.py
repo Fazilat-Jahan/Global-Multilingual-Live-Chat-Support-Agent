@@ -32,7 +32,7 @@ from agents import (
 from backend.guardrails.context import SupportContext
 from backend.guardrails.security import SAFE_BLOCKED_MESSAGE, SAFE_ERROR_MESSAGE
 from backend.llm.fallback_model import AllProvidersUnavailable, ProviderSwitchEvent, TurnLLMUsage, current_turn_llm
-from backend.model_provider import DEFAULT_RUN_CONFIG, DEGRADED_MESSAGE
+from backend.model_provider import DEFAULT_RUN_CONFIG, degraded_message_for
 from backend.observability import metrics
 
 logger = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> 
         # Spec 6.1.1: only when every provider is unavailable does the
         # customer see the degraded message.
         logger.error("All LLM providers unavailable for session %s", context.session_id)
-        return TurnOutcome(agent, DEGRADED_MESSAGE, True, "llm_unavailable", None)
+        return TurnOutcome(agent, degraded_message_for(context.latest_user_message), True, "llm_unavailable", None)
     except Exception:
         logger.exception("Unhandled error during agent turn for session %s", context.session_id)
         return TurnOutcome(agent, SAFE_ERROR_MESSAGE, True, "internal_error", None)
@@ -306,9 +306,10 @@ async def stream_turn(
         return
     except AllProvidersUnavailable:
         logger.error("All LLM providers unavailable for session %s", context.session_id)
-        yield StreamEvent("response_delta", {"delta": DEGRADED_MESSAGE, "agent": current_agent_name})
-        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": DEGRADED_MESSAGE})
-        yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, DEGRADED_MESSAGE, True, "llm_unavailable", None)})
+        degraded = degraded_message_for(message)
+        yield StreamEvent("response_delta", {"delta": degraded, "agent": current_agent_name})
+        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": degraded})
+        yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, degraded, True, "llm_unavailable", None)})
         return
     except Exception:
         # A transient provider failure (e.g. Gemini 5xx/network drop) that

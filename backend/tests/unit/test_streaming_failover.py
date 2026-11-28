@@ -231,3 +231,30 @@ async def test_stream_turn_all_providers_down_sends_degraded_message():
     assert completed_event.payload["text"] == DEGRADED_MESSAGE
     outcome = events[-1].payload["outcome"]
     assert outcome.block_reason == "llm_unavailable"
+
+
+@pytest.mark.parametrize(
+    "text,language",
+    [
+        ("¿Cuál es su política de devoluciones para los pedidos?", "es"),
+        ("ما هي سياسة الإرجاع الخاصة بكم من فضلك؟", "ar"),
+        ("آپ کی واپسی کی پالیسی کیا ہے؟ براہ کرم بتائیں", "ur"),
+        ("What is your return policy for orders?", "en"),
+    ],
+)
+def test_degraded_message_is_in_the_customers_language(text: str, language: str):
+    from backend.model_provider import DEGRADED_MESSAGES, degraded_message_for
+
+    assert degraded_message_for(text) == DEGRADED_MESSAGES[language]
+
+
+@pytest.mark.asyncio
+async def test_stream_turn_degraded_message_follows_customer_language():
+    from backend.model_provider import DEGRADED_MESSAGES
+
+    model, _, _ = build([status_error(429, "quota")])
+    agent = Agent(name="Triage Agent", instructions="x", model=model)
+    message = "¿Cuál es su política de devoluciones para los pedidos?"
+    events = [e async for e in stream_turn(agent, message, SupportContext(session_id="s"))]
+    completed_event = next(e for e in events if e.kind == "response_completed")
+    assert completed_event.payload["text"] == DEGRADED_MESSAGES["es"]

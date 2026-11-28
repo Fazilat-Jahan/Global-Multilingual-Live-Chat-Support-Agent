@@ -160,3 +160,25 @@ DEGRADED_MESSAGE = (
     "I'm experiencing temporary difficulties. Please try again in a few moments, "
     "or I can connect you with a support agent."
 )
+# Fixed translations (no LLM is available when this is shown). Pending the
+# native-speaker review in chunk 27.4.
+DEGRADED_MESSAGES: dict[str, str] = {
+    "en": DEGRADED_MESSAGE,
+    "es": "Estoy teniendo dificultades temporales. Inténtalo de nuevo en unos momentos, "
+    "o puedo ponerte en contacto con un agente de soporte.",
+    "fr": "Je rencontre des difficultés temporaires. Veuillez réessayer dans quelques instants, "
+    "ou je peux vous mettre en relation avec un agent du support.",
+    "ar": "أواجه صعوبات مؤقتة. يرجى المحاولة مرة أخرى بعد لحظات، أو يمكنني توصيلك بأحد موظفي الدعم.",
+    "ur": "مجھے عارضی مشکلات کا سامنا ہے۔ براہِ کرم کچھ دیر بعد دوبارہ کوشش کریں، "
+    "یا میں آپ کو سپورٹ ٹیم سے رابطہ کروا سکتا ہوں۔",
+    "hi": "मुझे अस्थायी कठिनाइयों का सामना करना पड़ रहा है। कृपया कुछ क्षणों में फिर से प्रयास करें, "
+    "या मैं आपको सहायता एजेंट से जोड़ सकता हूँ।",
+}
+
+
+def degraded_message_for(customer_text: str) -> str:
+    """The degraded message in the language the customer wrote in (spec
+    6.1.1), English when the language is unknown or unsupported."""
+    from backend.guardrails.security import detect_language
+
+    return DEGRADED_MESSAGES.get(detect_language(customer_text) or "en", DEGRADED_MESSAGE)
