@@ -5,12 +5,11 @@
 > Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
 
 ## Current
-- **Phase:** 20 (phase 19 gate done; PR blocked on push access)
-- **Next chunk:** 20.1 — create branch `phase/20-escalation-email` from `phase/19-cleanup-fallback`
-- **Branch:** phase/19-cleanup-fallback (all phase-19 commits are local only, not pushed)
+- **Phase:** 20 (Phase 19 PR #1 open, `ci.yml` green)
+- **Next chunk:** 20.1
+- **Branch:** phase/20-escalation-email
 
 ## Needs from user (external blockers)
-- **GitHub push access from this machine** — `git push` fails (`could not read Username for 'https://github.com'`) and the `gh` CLI is not installed, so phase branches can't be pushed, PRs can't be opened, and Actions runs can't be watched. Fix: install `gh` and run `! gh auth login` (then `gh auth setup-git`), or configure a git credential. Then push `phase/19-cleanup-fallback`, open the PR. Unblocks: CI-run verification of 19.0 and every phase PR.
 - **Live LLM gates (19.11, 19.15 criteria 27–28)** — the only key available locally is a free Gemini key whose daily quota is exhausted (`429 RESOURCE_EXHAUSTED`, 20 requests/day). To run the forced-provider gate (`LLM_FORCE_PROVIDER=<n> pytest backend/tests/agents/ -m live_llm`) and the staging "primary over quota → provider #2 answers + one alert" test, provide: a paid Gemini key (`LLM_1_API_KEY`), and keys for each fallback you want enabled (`LLM_2_*` free Gemini key from a separate Google project, `LLM_3_*` Groq, `LLM_4_*` OpenRouter), plus a staging deployment and `SLACK_WEBHOOK_URL` or SMTP to receive the alert.
 - **GitHub Actions secret `GEMINI_API_KEY`** — Add repository secret `GEMINI_API_KEY` (GitHub → Settings → Secrets and variables → Actions) so the live-LLM workflow can run. A free Gemini key is enough for CI. Unblocks: live part of 19.0 and every live-LLM gate.
 
@@ -42,7 +41,7 @@
 
 | Chunk | Status | Commit | Verified by | Notes |
 |---|---|---|---|---|
-| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | blocked-external (code done) | 83a660e | local CI-equivalent (no .env, GEMINI_API_KEY=""): `ruff check`+`format --check`, `pyright backend/` 0 errors, `pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" --cov --cov-fail-under=80` 215 passed 93.6%, `pytest backend/tests/integration/ -m "not live_llm"` 30 passed, `npx tsc --noEmit` clean | code + local verification done; GitHub Actions run/PR blocked: no push credentials (see Needs from user). live-llm.yml skip path unverified on GitHub |
+| 19.0 Make CI green + split (lazy LLM clients, live-llm.yml) | done | 83a660e | GitHub Actions on PR #1: `ci.yml` run 46145718187 success (security, lint, typecheck, test, frontend); `live-llm.yml` run 46145718244 success via skip notice "GEMINI_API_KEY not set, skipping live LLM checks"; import-without-key tests pass | live-llm real run still needs the repo secret |
 | 19.1 Baseline & housekeeping | done | (this commit) | `git tag -n v1-with-orders` → 3cacce2; `wc -l docs/BUILD_HISTORY.md docs/archive/spec-v1.md`; baseline table above | v1 CLAUDE.md from 25b2636 → BUILD_HISTORY.md; spec v1.0 from e5827e6 → docs/archive/spec-v1.md; DECISIONS.md created in 19.0 |
 | 19.2 Remove Action Agent + order tools | done | (this commit) | `ruff check`/`format --check`, `pyright backend/` 0 errors, CI-equivalent `pytest unit+guardrails -m "not live_llm" --cov` 178 passed 92.4%, integration 30 passed; grep `action_agent\|order_tools\|lookup_order_status\|check_refund_status` and `verify_customer\|verified_customer_ids\|VERIFICATION_` over backend/evaluation/frontend src → no hits; `test_agent_structure.py` asserts `triage.handoffs == [rag_agent, escalation_agent]` | Triage per spec §7.1 (order tracking → RAG); RAG never claims an order's status; see D-003 |
 | 19.3 Remove verification system | done | (same commit as 19.2) | see 19.2 row | D-003; live routing eval `⚠ external` (free-tier quota) |
@@ -109,4 +108,5 @@
 
 ## Session log
 _One line per session: date · chunks completed · anything notable._
+- 2026-11-28 · pushed phase/19, opened PR #1, `ci.yml` green first run; no `LLM_2_*` in .env (names checked only) → live agent tests not re-run.
 - 2026-11-27/28 · 19.0–19.15 (19.2+19.3 one commit; 19.14 split a/b) · no GitHub credentials here: nothing pushed, no PR, CI never ran on GitHub; live LLM checks blocked by exhausted free Gemini quota.
