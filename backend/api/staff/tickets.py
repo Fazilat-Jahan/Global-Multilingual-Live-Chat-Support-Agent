@@ -16,9 +16,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.errors import ApiError
+from backend.api.staff.schemas import TranscriptMessageOut, transcript_message
 from backend.auth.staff_auth import AdminDep, StaffDep
 from backend.db.connection import get_db
-from backend.db.models import Message, Ticket, TicketPriority, TicketStatus
+from backend.db.models import Ticket, TicketPriority, TicketStatus
 from backend.db.staff_ticket_repository import SORTS, TicketFilters
 from backend.notifications.customer import send_customer_confirmation
 from backend.services import staff_ticket_service
@@ -64,15 +65,6 @@ class TicketPageOut(BaseModel):
     page: int
     page_size: int
     total: int
-
-
-class TranscriptMessageOut(BaseModel):
-    id: str
-    role: str
-    content: str | None
-    agent: str | None
-    created_at: datetime
-    is_deleted: bool
 
 
 class NoteOut(BaseModel):
@@ -122,17 +114,6 @@ def _summary(ticket: Ticket, assignee_name: str | None) -> dict:
         "updated_at": ticket.updated_at,
         "resolved_at": ticket.resolved_at,
     }
-
-
-def _message(message: Message) -> TranscriptMessageOut:
-    return TranscriptMessageOut(
-        id=str(message.id),
-        role=message.role,
-        content=message.content,
-        agent=message.agent,
-        created_at=message.created_at,
-        is_deleted=message.is_deleted,
-    )
 
 
 # --- request models ------------------------------------------------------------------
@@ -226,7 +207,7 @@ async def get_ticket(ticket_id: uuid.UUID, staff: StaffDep, db: DbDep) -> Ticket
         reason=ticket.reason,
         team_email_status=ticket.team_email_status.value if ticket.team_email_status else None,
         team_slack_status=ticket.team_slack_status.value if ticket.team_slack_status else None,
-        transcript=[_message(m) for m in detail.transcript],
+        transcript=[transcript_message(m) for m in detail.transcript],
         notes=[
             NoteOut(
                 id=str(note.id),

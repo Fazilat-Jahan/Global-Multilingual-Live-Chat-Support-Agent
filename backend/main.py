@@ -42,6 +42,7 @@ from backend.api.health import router as health_router
 from backend.api.metrics import router as metrics_router
 from backend.api.sessions import router as sessions_router
 from backend.api.staff.auth import router as staff_auth_router
+from backend.api.staff.conversations import router as staff_conversations_router
 from backend.api.staff.tickets import router as staff_tickets_router
 from backend.api.widget import router as widget_router
 from backend.middleware.origin_policy import OriginPolicyMiddleware
@@ -98,4 +99,5 @@ app.include_router(widget_router)
 app.include_router(admin_router)
 app.include_router(staff_auth_router)
 app.include_router(staff_tickets_router)
+app.include_router(staff_conversations_router)
 app.include_router(websocket_router)
