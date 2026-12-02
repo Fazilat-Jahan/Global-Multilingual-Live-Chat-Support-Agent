@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 22 (PRs #1 Phase 19, #2 Phase 20, Phase 21 open; none merged)
-- **Next chunk:** 22.5
+- **Next chunk:** 22.6
 - **Branch:** phase/22-dashboard-ui (from phase/21-staff-api)
 
 ## Needs from user (external blockers)
@@ -99,8 +99,8 @@
 | 22.1 Rewrites, api client, auth pages, layout | done | b41e782 | `npm run lint` clean, `npx tsc --noEmit` clean, `npm run build` OK (4 dashboard routes); manual run against the local backend (`uvicorn` :8001 + `BACKEND_URL=http://localhost:8001 next dev -p 3100`): `/dashboard/login` sends `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`; login through `/api/backend` → 200 + HttpOnly `staff_session`; me / tickets / llm status through the proxy 200; logout 204 then me 401; POST with a non-allowed `Origin` → 403 (documented) | D-029 |
 | 22.2 Tickets list page | done | 8a90e53 | `npm run lint` clean, `npx tsc --noEmit` clean (TSC_OK), `npm run build` OK; filters/search/sort/page in the URL, 20 s polling paused while hidden, loading/empty/error states, table ≥ md and cards below; UI behaviour covered by the 22.6 Playwright run (CI) | shared `format.tsx` badges, `usePolling` |
 | 22.3 Ticket detail page | done | cd73fd7 | lint/tsc/build clean (E2E build `BUILD_EXIT=0`); status/priority/assignee controls (agents can assign themselves; admins pick from the active team), customer card with copy + `mailto:` `Re: [T-…]`, staff summary, original words `dir=auto`, transcript `dir=auto`, notes, activity timeline with names, email status + resend, admin-only delete with confirm; exercised end to end by the 22.6 Playwright spec (CI) | shared `Transcript.tsx` |
-| 22.4 Conversations + Overview | done | (this commit) | lint/tsc/build clean; conversations list (escalated/language/date filters, counts, linked tickets, 👎 n/a until 24.6, polling, table/cards) + detail (transcript, linked ticket); Overview with Open / Assigned to me / Unassigned / Urgent counts (`page_size=1` totals) and the AI model status strip from `/api/staff/llm/status` (state dot + text, cooldown time, requests today) |
-| 22.5 Team + Account | todo | | | |
+| 22.4 Conversations + Overview | done | 359c865 | lint/tsc/build clean; conversations list (escalated/language/date filters, counts, linked tickets, 👎 n/a until 24.6, polling, table/cards) + detail (transcript, linked ticket); Overview with Open / Assigned to me / Unassigned / Urgent counts (`page_size=1` totals) and the AI model status strip from `/api/staff/llm/status` (state dot + text, cooldown time, requests today) |
+| 22.5 Team + Account | done | (this commit) | lint/tsc/build clean; Team (admin only; agents see a notice and the API returns 403): invite with role, change role, deactivate (confirm) / reactivate, last sign-in; Account: display name, password change (current + 10-char policy, other sessions end) |
 | 22.6 Phase 22 gate (Playwright E2E) | todo | | | |
 | 23.1 KB columns, seed import, ingest from DB | todo | | | |
 | 23.2 Extraction + KB CRUD | todo | | | |
