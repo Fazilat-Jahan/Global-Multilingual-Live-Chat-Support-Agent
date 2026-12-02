@@ -37,13 +37,19 @@ configure_logging()
 # pipeline trust is restored.
 print("=== DEPLOY MARKER: v3-disconnect-task-reuse-fix-CONFIRM ===", flush=True)
 
-from backend.api.admin import router as admin_router  # noqa: E402
-from backend.api.health import router as health_router  # noqa: E402
-from backend.api.metrics import router as metrics_router  # noqa: E402
-from backend.api.sessions import router as sessions_router  # noqa: E402
-from backend.api.widget import router as widget_router  # noqa: E402
-from backend.middleware.origin_policy import OriginPolicyMiddleware  # noqa: E402
-from backend.websocket.handler import router as websocket_router  # noqa: E402
+from backend.api.admin import router as admin_router
+from backend.api.health import router as health_router
+from backend.api.metrics import router as metrics_router
+from backend.api.sessions import router as sessions_router
+from backend.api.staff.auth import router as staff_auth_router
+from backend.api.staff.conversations import router as staff_conversations_router
+from backend.api.staff.llm import router as staff_llm_router
+from backend.api.staff.pending import router as staff_pending_router
+from backend.api.staff.tickets import router as staff_tickets_router
+from backend.api.staff.users import router as staff_users_router
+from backend.api.widget import router as widget_router
+from backend.middleware.origin_policy import OriginPolicyMiddleware
+from backend.websocket.handler import router as websocket_router
 
 
 @asynccontextmanager
@@ -94,4 +100,10 @@ app.include_router(metrics_router)
 app.include_router(sessions_router)
 app.include_router(widget_router)
 app.include_router(admin_router)
+app.include_router(staff_auth_router)
+app.include_router(staff_tickets_router)
+app.include_router(staff_conversations_router)
+app.include_router(staff_users_router)
+app.include_router(staff_llm_router)
+app.include_router(staff_pending_router)
 app.include_router(websocket_router)

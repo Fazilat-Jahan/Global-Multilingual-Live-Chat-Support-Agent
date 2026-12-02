@@ -25,6 +25,9 @@ class FakeSession:
     def begin(self) -> "FakeTransaction":
         return FakeTransaction(self.log)
 
+    def add(self, row: Any) -> None:
+        self.log.append(f"event:{row.event_type.value}")
+
 
 class FakeTransaction:
     def __init__(self, log: list[str]) -> None:
@@ -95,7 +98,8 @@ async def test_creates_ticket_and_escalates_in_one_transaction(env):
     result = await ticket_service.create_ticket(request())
     assert result.outcome == TicketOutcome.CREATED
     assert result.display_number == "T-000100"
-    assert env["log"] == ["begin", "insert", "escalate", "commit"]
+    # The `created` audit row is written inside the creation transaction.
+    assert env["log"] == ["begin", "insert", "event:created", "escalate", "commit"]
     inserted = env["inserted"][0]
     assert inserted.ticket_id.startswith("TCK-") and inserted.priority == TicketPriority.HIGH
 

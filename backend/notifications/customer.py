@@ -7,11 +7,12 @@ as tickets.customer_email_status (SENT / FAILED).
 """
 
 import logging
+import uuid
 
 from backend.config import get_settings
-from backend.db import repository
+from backend.db import repository, staff_ticket_repository
 from backend.db.connection import AsyncSessionLocal
-from backend.db.models import DeliveryStatus, Ticket
+from backend.db.models import DeliveryStatus, Ticket, TicketEventType
 from backend.notifications.email import OutgoingEmail, send_email
 from backend.notifications.templates import RenderedEmail, render
 
@@ -50,8 +51,10 @@ def build_customer_confirmation(ticket: Ticket) -> OutgoingEmail:
     )
 
 
-async def send_customer_confirmation(ticket: Ticket) -> DeliveryStatus:
-    """Never raises. Records and returns the delivery status."""
+async def send_customer_confirmation(ticket: Ticket, *, actor_id: uuid.UUID | None = None) -> DeliveryStatus:
+    """Never raises. Records the delivery status and an `email_sent` /
+    `email_failed` audit row (actor = the staff member for a manual resend,
+    NULL for automatic sends), and returns the status."""
     try:
         delivered = await send_email(build_customer_confirmation(ticket), label=f"confirmation {ticket.display_number}")
     except Exception:
@@ -61,6 +64,9 @@ async def send_customer_confirmation(ticket: Ticket) -> DeliveryStatus:
     try:
         async with AsyncSessionLocal() as db:
             await repository.set_customer_email_status(db, ticket.id, status)
+            event = TicketEventType.EMAIL_SENT if delivered else TicketEventType.EMAIL_FAILED
+            await staff_ticket_repository.add_event(db, ticket.id, event, actor_id, None, "customer_confirmation")
+            await db.commit()
     except Exception:
         logger.exception("customer_email_status_update_failed: %s", ticket.display_number)
     return status

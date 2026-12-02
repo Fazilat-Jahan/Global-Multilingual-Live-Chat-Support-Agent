@@ -22,9 +22,9 @@ from enum import StrEnum
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db import repository
+from backend.db import repository, staff_ticket_repository
 from backend.db.connection import AsyncSessionLocal
-from backend.db.models import Ticket, TicketPriority
+from backend.db.models import Ticket, TicketEventType, TicketPriority
 from backend.services import rate_limit_service
 
 logger = logging.getLogger(__name__)
@@ -87,9 +87,9 @@ async def _check_limits(request: TicketRequest) -> str | None:
 
 
 async def _write_created_event(db: AsyncSession, ticket: Ticket) -> None:
-    """Hook point for the `ticket_events` audit row (`created`). The table
-    arrives with chunk 21.1, which fills this in; it runs inside the
-    creation transaction."""
+    """The `created` audit row (actor NULL = the system), inside the
+    creation transaction (spec 4.2 / 11.1)."""
+    await staff_ticket_repository.add_event(db, ticket.id, TicketEventType.CREATED, None, None, ticket.status.value)
     logger.info("ticket_event: created %s", ticket.display_number)
 
 

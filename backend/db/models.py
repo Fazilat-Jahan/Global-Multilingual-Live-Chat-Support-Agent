@@ -73,6 +73,9 @@ class TicketEventType(str, enum.Enum):
     NOTE_ADDED = "note_added"
     EMAIL_SENT = "email_sent"
     EMAIL_FAILED = "email_failed"
+    # Not in spec 11.1's list: admin erased the customer's data (spec 16.1,
+    # 18.2 DELETE …/customer-data). VARCHAR column, so no migration (D-026).
+    CUSTOMER_DATA_DELETED = "customer_data_deleted"
 
 
 def format_ticket_number(number: int) -> str:

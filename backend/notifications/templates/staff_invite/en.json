@@ -1,0 +1,5 @@
+{
+  "subject": "[{business_name}] You've been invited to the support dashboard",
+  "body_text": "Hello {name},\n\n{inviter} added you to the {business_name} support dashboard as {role}.\n\nSet your password and sign in: {link}\n\nThis link works once and expires in {hours} hours.\n",
+  "body_html": "<!doctype html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\"></head><body style=\"font-family: Arial, sans-serif;\"><p>Hello {name},</p><p>{inviter} added you to the {business_name} support dashboard as {role}.</p><p><a href=\"{link}\">Set your password and sign in</a></p><p>This link works once and expires in {hours} hours.</p></body></html>"
+}

@@ -1,0 +1,5 @@
+{
+  "subject": "[{business_name}] Reset your dashboard password",
+  "body_text": "Hello {name},\n\nSomeone (hopefully you) asked to reset the password for your {business_name} support dashboard account.\n\nReset your password: {link}\n\nThis link works once and expires in {minutes} minutes. If you did not ask for this, ignore this email; your password stays the same.\n",
+  "body_html": "<!doctype html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\"></head><body style=\"font-family: Arial, sans-serif;\"><p>Hello {name},</p><p>Someone (hopefully you) asked to reset the password for your {business_name} support dashboard account.</p><p><a href=\"{link}\">Reset your password</a></p><p>This link works once and expires in {minutes} minutes. If you did not ask for this, ignore this email; your password stays the same.</p></body></html>"
+}
