@@ -5,9 +5,9 @@
 > Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
 
 ## Current
-- **Phase:** 22 (PRs #1 Phase 19, #2 Phase 20, Phase 21 open; none merged)
-- **Next chunk:** 22.6
-- **Branch:** phase/22-dashboard-ui (from phase/21-staff-api)
+- **Phase:** 23 (PRs #1–#4 and Phase 22 open; none merged)
+- **Next chunk:** 23.1
+- **Branch:** phase/23-knowledge-base (from phase/22-dashboard-ui)
 
 ## Needs from user (external blockers)
 - **Local Playwright (optional)** — to run E2E on this machine: `! sudo npx --prefix frontend playwright install-deps chromium` (installs libnss3/libasound2). CI runs it without this.
@@ -25,6 +25,15 @@
 | rag | 11 passed (after `python -m backend.rag.ingestion --mode full`: 14 chunks) | `pytest backend/tests/rag/` (local docker + dev Gemini key) |
 | agents (live) | ⚠ external: 1 passed, 7 skipped, 7 failed — Gemini free tier `429 RESOURCE_EXHAUSTED` (20 requests/day) | `pytest backend/tests/agents/` |
 | frontend lint/tsc/build | clean / clean / build OK | `npm run lint && npx tsc --noEmit && npm run build` |
+
+## Phase 22 acceptance (spec §25) — evidence 2026-12-02
+| Criterion | Status | Evidence |
+|---|---|---|
+| Playwright: login → ticket from a widget escalation → assign to self → note → resolve → under "Resolved" | ✅ | `frontend/e2e/escalation-to-resolution.spec.ts`, CI run 46886407889 (desktop + 375 px) |
+| All pages usable at 375 px | ✅ Playwright / ⏳ manual | `frontend/e2e/pages-responsive.spec.ts` (every page, heading visible, no horizontal overflow, nav reachable via Menu); manual browser check not possible here (no browser libs in WSL) |
+| Transcript shows Urdu/Arabic right-to-left | ✅ | escalation spec asserts `:dir(rtl)` on the Urdu bubble (`dir="auto"`) |
+| Dashboard cannot be framed | ✅ | `frontend/e2e/dashboard-security.spec.ts` (headers + cross-origin iframe stays empty) |
+| `npm run lint`, `tsc`, `next build` clean | ✅ | local + CI `frontend` job |
 
 ## Phase 21 acceptance (spec §25) — evidence 2026-12-02
 | Criterion | Status | Evidence |
@@ -102,7 +111,7 @@
 | 22.3 Ticket detail page | done | cd73fd7 | lint/tsc/build clean (E2E build `BUILD_EXIT=0`); status/priority/assignee controls (agents can assign themselves; admins pick from the active team), customer card with copy + `mailto:` `Re: [T-…]`, staff summary, original words `dir=auto`, transcript `dir=auto`, notes, activity timeline with names, email status + resend, admin-only delete with confirm; exercised end to end by the 22.6 Playwright spec (CI) | shared `Transcript.tsx` |
 | 22.4 Conversations + Overview | done | 359c865 | lint/tsc/build clean; conversations list (escalated/language/date filters, counts, linked tickets, 👎 n/a until 24.6, polling, table/cards) + detail (transcript, linked ticket); Overview with Open / Assigned to me / Unassigned / Urgent counts (`page_size=1` totals) and the AI model status strip from `/api/staff/llm/status` (state dot + text, cooldown time, requests today) |
 | 22.5 Team + Account | done | ed53031 | lint/tsc/build clean; Team (admin only; agents see a notice and the API returns 403): invite with role, change role, deactivate (confirm) / reactivate, last sign-in; Account: display name, password change (current + 10-char policy, other sessions end) |
-| 22.6 Phase 22 gate (Playwright E2E) | in-progress | (this commit) | Playwright 1.65.2 + `e2e` job in `ci.yml` (no secrets: keyless backend → degraded reply → widget fallback form; seeded admin via `seed_e2e_staff` from stdin). Specs: escalation → login → assign → note → resolve → listed under Resolved, with an RTL check on the Urdu transcript bubble; dashboard headers + not frameable from another origin + unauthenticated redirect; each in desktop and 375 px projects. Locally: header test passes 2/2; the browser can't start on this WSL machine (`libnss3`, `libasound2` missing, installing needs sudo) → verification is the CI `e2e` job | |
+| 22.6 Phase 22 gate (Playwright E2E) | done | (this commit) | CI run 46886407889 green on all jobs incl. `e2e`: 10/10 Playwright (desktop + 375 px × escalation-to-resolution with RTL check, headers, not frameable, unauthenticated redirect, every page without overflow); first CI run exposed a 422 (example.com has a null MX) → `EMAIL_CHECK_DELIVERABILITY=false` for the job only; `npm run lint` / `tsc` / `build` clean | D-030 |
 | 23.1 KB columns, seed import, ingest from DB | todo | | | |
 | 23.2 Extraction + KB CRUD | todo | | | |
 | 23.3 Auto-sync, sync endpoint, test-query | todo | | | |
