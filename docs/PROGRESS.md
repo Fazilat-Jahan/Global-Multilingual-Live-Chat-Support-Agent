@@ -5,9 +5,9 @@
 > Chunk definitions: `CLAUDE.md` §9. Spec: `Global_Multilingual_Live_Chat_Support_Agent.md` v2.0.
 
 ## Current
-- **Phase:** 21 (Phase 19 PR #1 and Phase 20 PR #2 open, not merged)
-- **Next chunk:** 21.6
-- **Branch:** phase/21-staff-api
+- **Phase:** 22 (PRs #1 Phase 19, #2 Phase 20, Phase 21 open; none merged)
+- **Next chunk:** 22.1
+- **Branch:** phase/22-dashboard-ui (from phase/21-staff-api)
 
 ## Needs from user (external blockers)
 - **Inbox check (20.8)** — two real Brevo sends were accepted on 2026-12-01 (attempt 1 each) to your `ESCALATION_EMAIL_TO`: `[TEST] [Support] We received your request (T-999998)` and `[TEST] [Support] New ticket T-999998 (normal)`. Please confirm inbox vs spam. `EMAIL_FROM_ADDRESS` is a @gmail.com address, which Brevo cannot DKIM-sign for that domain, so spam placement is likely until a client domain is used.
@@ -24,6 +24,16 @@
 | rag | 11 passed (after `python -m backend.rag.ingestion --mode full`: 14 chunks) | `pytest backend/tests/rag/` (local docker + dev Gemini key) |
 | agents (live) | ⚠ external: 1 passed, 7 skipped, 7 failed — Gemini free tier `429 RESOURCE_EXHAUSTED` (20 requests/day) | `pytest backend/tests/agents/` |
 | frontend lint/tsc/build | clean / clean / build OK | `npm run lint && npx tsc --noEmit && npm run build` |
+
+## Phase 21 acceptance (spec §25) — evidence 2026-12-02
+| Criterion | Status | Evidence |
+|---|---|---|
+| Login sets httpOnly, Secure (prod), SameSite=Lax cookie; logout clears it; expired JWT → 401 | ✅ | `test_staff_auth.py::test_session_cookie_flags` (dev/prod), `::test_expired_session_token_is_rejected`; `integration/test_staff_auth_api.py` login cookie + logout |
+| 6th failed login in 15 min → locked | ✅ | `integration/test_staff_auth_api.py::test_five_failures_lock_the_email_ip_pair_for_fifteen_minutes` (Redis), `test_staff_login_lockout.py` (Redis down) |
+| Every admin endpoint 403 for an agent (parametrized over all routes) | ✅ | `test_staff_role_matrix.py::test_agent_gets_403_on_every_admin_route` |
+| Ticket list filters/search/pagination; PATCH writes `ticket_events` | ✅ | `integration/test_staff_tickets_api.py` |
+| Resolving a ticket resolves its conversation | ✅ | `integration/test_staff_tickets_api.py::test_patch_writes_audit_rows_and_syncs_conversation` |
+| No response contains `password_hash` or token values | ✅ | `test_staff_role_matrix.py::test_no_response_leaks_password_hash_or_session_token` + per-endpoint checks |
 
 ## Phase 20 acceptance (spec §25) — evidence 2026-11-28, live re-run 2026-12-01/02 on Groq
 | Criterion | Status | Evidence |
@@ -84,8 +94,8 @@
 | 21.2 Auth endpoints, lockout, reset, invite | done | 0f33a46 + cookie-jar test fix | `integration/test_staff_auth_api.py` (16, real Postgres+Redis via the app: login cookie flags + body without secrets, CSRF on login, same 401 for wrong password/unknown/inactive, 5 fails → 429 `LOGIN_LOCKED` with Retry-After ≤ 900 and other accounts unaffected, success resets the count, logout clears the cookie, me 401 without session, update name, CSRF on PATCH, password change needs current + policy and ends other sessions, reset request 202 identical for unknown email, reset flow: 30-min link, weak password doesn't burn the token, single use, ends sessions, only the latest link works, expired token 400, 3 requests/h per email); `test_staff_login_lockout.py` (6, Redis down + fake clock: lockout, expiry, window, unknown email counts, reset limit, templates escape) | D-025 |
 | 21.3 Ticket staff endpoints + audit + sync | done | dcbe762 (CI green) | `integration/test_staff_tickets_api.py` (15, real Postgres via the app: 401 without staff; pagination 25 default / 100 max, newest first, sort whitelist; filters status/priority/assignee me/id/unassigned, from/to dates; search by `T-` number and name, `%` literal; detail with transcript + notes (author name) + events; PATCH audit rows old→new with actor, RESOLVED sets resolved_at and conversation RESOLVED, CLOSED → CLOSED, reopen → ESCALATED; unassign → OPEN, no-op writes nothing; unknown/inactive assignee 422 with no event; CSRF 403; unknown field 422; empty note 422; resend 202 queues send with actor; agent 403 on delete; admin delete nulls PII + transcript, keeps summary, `customer_data_deleted` event, then resend 409); `test_ticket_service_unit.py` (`created` event inside the creation transaction); tenant-filter test covers `staff_ticket_repository` with every filter branch; integration ticket_service / smtp-down reconciliation / fallback ticket green; unit+guardrails 551 passed 87.7%; pyright 0 | D-026 |
 | 21.4 Conversation endpoints | done | 509b3fb | `integration/test_staff_conversations_api.py` (4: 401 without staff; list with message counts, escalated flag + status, language, `thumbs_down` null, newest first, filters escalated true/false, from/to dates, pagination, sort whitelist 422; detail with transcript + linked ticket number; 404 code); ticket API tests still green after helper move (19 together); tenant-filter test covers `staff_conversation_repository` incl. every filter; pyright 0 | D-027 |
-| 21.5 Users CRUD, llm/status, route stubs | done | (this commit) | `integration/test_staff_users_api.py` (15: agent 403 on list/invite/patch; invite 201 without secrets, 72 h link sets the password and login works; duplicate email 409; promote + rename, deactivate ends access for a still-valid token; last admin can't be demoted/deactivated (409) but can be renamed; unknown user 404, unknown field 422; llm status lists chain position/name/model/tier/state/requests with no key or URL in the body; 401 anonymous; 7 placeholders: 401 anonymous, 403 agent on admin routes, 501 `NOT_IMPLEMENTED`); tenant-filter test covers the new staff queries; pyright 0 | D-028 |
-| 21.6 Phase 21 gate (role matrix, cookies, CSRF) | todo | | | |
+| 21.5 Users CRUD, llm/status, route stubs | done | 1c74ec7 | `integration/test_staff_users_api.py` (15: agent 403 on list/invite/patch; invite 201 without secrets, 72 h link sets the password and login works; duplicate email 409; promote + rename, deactivate ends access for a still-valid token; last admin can't be demoted/deactivated (409) but can be renamed; unknown user 404, unknown field 422; llm status lists chain position/name/model/tier/state/requests with no key or URL in the body; 401 anonymous; 7 placeholders: 401 anonymous, 403 agent on admin routes, 501 `NOT_IMPLEMENTED`); tenant-filter test covers the new staff queries; pyright 0 | D-028 |
+| 21.6 Phase 21 gate (role matrix, cookies, CSRF) | done | (this commit) | `test_staff_role_matrix.py` (98, generated from the live route table incl. FastAPI 0.141's wrapped routers: 401 anonymous on every staff route except the 4 auth entry points, 403 agent on every `require_admin` route, 403 `CSRF_HEADER_MISSING` on every POST/PUT/PATCH/DELETE, no body contains `password_hash`/`$argon2`/the token); unit+guardrails 654 passed 88.4%; integration 103 passed; ruff/format/pyright clean | see Phase 21 acceptance |
 | 22.1 Rewrites, api client, auth pages, layout | todo | | | |
 | 22.2 Tickets list page | todo | | | |
 | 22.3 Ticket detail page | todo | | | |
