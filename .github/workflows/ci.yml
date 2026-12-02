@@ -189,6 +189,8 @@ jobs:
       ALLOWED_ORIGINS: http://localhost:3000
       DASHBOARD_URL: http://localhost:3000
       E2E_ADMIN_PASSWORD: e2e-password-ci-only
+      # Test addresses use example.com (null MX); E2E must not depend on DNS.
+      EMAIL_CHECK_DELIVERABILITY: "false"
       NEXT_PUBLIC_WS_URL: ws://localhost:8000/ws/chat
       BACKEND_URL: http://localhost:8000
 
