@@ -192,6 +192,7 @@ def test_password_change_keeps_this_session_and_ends_others(client: TestClient):
     )
     assert response.status_code == 200
     assert client.get("/api/staff/auth/me").status_code == 200  # fresh cookie issued
+    client.cookies.clear()  # one cookie only: the server-set one has a domain, so two would coexist
     client.cookies.set(STAFF_COOKIE_NAME, old_cookie or "")
     assert client.get("/api/staff/auth/me").status_code == 401  # the other session is gone
     assert _login(client, email).status_code == 401
@@ -241,6 +242,7 @@ def test_reset_flow_sets_new_password_and_token_is_single_use(client: TestClient
     )
     assert again.status_code == 400 and again.json()["error"]["code"] == "INVALID_RESET_TOKEN"
 
+    client.cookies.clear()  # one cookie only: the server-set one has a domain, so two would coexist
     client.cookies.set(STAFF_COOKIE_NAME, session_cookie or "")
     assert client.get("/api/staff/auth/me").status_code == 401  # reset ends existing sessions
     assert _login(client, email).status_code == 401
