@@ -63,6 +63,7 @@ PRIMARY_TTFT_SECONDS = 8.0
 FALLBACK_TTFT_SECONDS = 10.0
 # Errors that mean "this provider failed this call" (anything else is a bug
 # in our request or code and propagates).
+EMPTY_RESPONSE = "empty_response"
 PROVIDER_ERRORS = (openai.APIStatusError, openai.APITimeoutError, openai.APIConnectionError, httpx.TimeoutException)
 
 _SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -184,6 +185,45 @@ def shape_tools(tools: list["Tool"], provider: ProviderConfig) -> list["Tool"]:
     ]
 
 
+def shape_handoffs(handoffs: "list[Handoff]", provider: ProviderConfig) -> "list[Handoff]":
+    """Handoffs are tools on the wire too: providers flagged `no_strict_schema`
+    (e.g. Groq) reject `strict: true` with empty `properties`, which is what
+    every handoff sends. The shared Handoff objects are never mutated."""
+    if provider.supports_strict_schema:
+        return handoffs
+    return [dataclasses.replace(handoff, strict_json_schema=False) for handoff in handoffs]
+
+
+def strip_reasoning(input: "str | list[TResponseInputItem]") -> "str | list[TResponseInputItem]":
+    """Drop earlier steps' reasoning items before a provider call.
+
+    The Chat Completions converter replays them as the assistant message's
+    `reasoning` field. That text belongs to the step (and often the agent and
+    provider) that produced it: after a handoff, gpt-oss on Groq read Triage's
+    "no reply needed, just handoff" (and its "language: Hindi" guess for
+    Roman Urdu) and then refused to call search_knowledge_base on every try
+    (`tool_use_failed`); with the field removed it searched every time. The
+    reply itself never depends on earlier reasoning, so the input sent to
+    any provider is reasoning-free (provider-neutral, like the call IDs).
+    """
+    if isinstance(input, str):
+        return input
+    return [item for item in input if not (isinstance(item, dict) and item.get("type") == "reasoning")]
+
+
+def is_empty_output(items: list[Any]) -> bool:
+    """True when a model step produced nothing usable: no tool/handoff call
+    and no non-blank text (e.g. gpt-oss spending the whole step on
+    reasoning). Such a step must never become an empty customer reply."""
+    for item in items:
+        if isinstance(item, ResponseFunctionToolCall) or getattr(item, "type", None) == "function_call":
+            return False
+        for part in getattr(item, "content", None) or []:
+            if (getattr(part, "text", None) or "").strip():
+                return False
+    return True
+
+
 def normalize_tool_call_ids(response: ModelResponse) -> ModelResponse:
     """Replace empty/odd tool-call IDs with `call_<hex>` so any provider
     accepts them when the turn continues elsewhere."""
@@ -261,11 +301,11 @@ class FallbackChatModel(Model):
                 try:
                     response = await model.get_response(
                         system_instructions,
-                        input,
+                        strip_reasoning(input),
                         shape_model_settings(model_settings, provider),
                         shape_tools(tools, provider),
                         output_schema,
-                        handoffs,
+                        shape_handoffs(handoffs, provider),
                         tracing,
                         previous_response_id=None,
                         conversation_id=None,
@@ -280,12 +320,25 @@ class FallbackChatModel(Model):
                     _record_failed_call(provider, outcome.kind.value)
                     _after_failure(provider, outcome)
                     logger.warning(
-                        "llm_provider_call_failed: %s kind=%s (%s)",
+                        "llm_provider_call_failed: %s kind=%s (%s code=%s)",
                         provider.name,
                         outcome.kind.value,
                         type(exc).__name__,
+                        # The provider's error code only (e.g. tool_use_failed);
+                        # never the body, which can echo customer text.
+                        getattr(exc, "code", None),
                     )
                     previous, reason = provider, outcome.kind.value
+                    break
+                if is_empty_output(response.output):
+                    # Model flakiness, not provider health: retry once, then
+                    # the next provider for this call only.
+                    _record_failed_call(provider, EMPTY_RESPONSE)
+                    logger.warning("llm_provider_empty_response: %s retried=%s", provider.name, retried)
+                    if not retried:
+                        retried = True
+                        continue
+                    previous, reason = provider, EMPTY_RESPONSE
                     break
                 await provider_health.record_success(provider)
                 _record_served(provider)
@@ -327,56 +380,74 @@ class FallbackChatModel(Model):
             if previous is not None:
                 logger.warning("llm_failover: %s -> %s (stream, %s)", previous.name, provider.name, reason)
                 _record_failover(previous, provider, reason)
-            ttft = PRIMARY_TTFT_SECONDS if position == 0 else FALLBACK_TTFT_SECONDS
-            stream = self._model_for(provider).stream_response(
-                system_instructions,
-                input,
-                shape_model_settings(model_settings, provider),
-                shape_tools(tools, provider),
-                output_schema,
-                handoffs,
-                tracing,
-                previous_response_id=None,
-                conversation_id=None,
-                prompt=prompt,
-            )
-            iterator = stream.__aiter__()
-            sent_text = False
-            usage: object = None
-            try:
-                while True:
-                    try:
-                        if sent_text:
-                            event = await iterator.__anext__()
-                        else:
-                            event = await asyncio.wait_for(iterator.__anext__(), timeout=ttft)
-                    except StopAsyncIteration:
-                        break
-                    event_type = getattr(event, "type", None)
-                    if event_type == "response.output_text.delta":
-                        sent_text = True
-                    elif event_type == "response.completed":
-                        usage = getattr(getattr(event, "response", None), "usage", None)
-                    yield event
-            except (*PROVIDER_ERRORS, TimeoutError) as exc:
-                outcome = await provider_health.record_failure(provider, exc)
-                _record_failed_call(provider, outcome.kind.value)
-                _after_failure(provider, outcome)
-                logger.warning(
-                    "llm_provider_stream_failed: %s kind=%s mid_stream=%s", provider.name, outcome.kind.value, sent_text
+            retried = False
+            while True:
+                ttft = PRIMARY_TTFT_SECONDS if position == 0 else FALLBACK_TTFT_SECONDS
+                stream = self._model_for(provider).stream_response(
+                    system_instructions,
+                    strip_reasoning(input),
+                    shape_model_settings(model_settings, provider),
+                    shape_tools(tools, provider),
+                    output_schema,
+                    shape_handoffs(handoffs, provider),
+                    tracing,
+                    previous_response_id=None,
+                    conversation_id=None,
+                    prompt=prompt,
                 )
-                if sent_text:
-                    yield ProviderSwitchEvent()
-                previous, reason = provider, outcome.kind.value
-                continue
-            finally:
-                aclose = getattr(iterator, "aclose", None)
-                if aclose is not None:
-                    await aclose()
-            await provider_health.record_success(provider)
-            _record_served(provider)
-            _after_success(provider, self.providers[0], *_usage_tokens(usage))
-            logger.info("llm_response: provider=%s model=%s (stream)", provider.name, provider.model)
-            return
+                iterator = stream.__aiter__()
+                sent_text = False
+                empty = False
+                usage: object = None
+                try:
+                    while True:
+                        try:
+                            if sent_text:
+                                event = await iterator.__anext__()
+                            else:
+                                event = await asyncio.wait_for(iterator.__anext__(), timeout=ttft)
+                        except StopAsyncIteration:
+                            break
+                        event_type = getattr(event, "type", None)
+                        if event_type == "response.output_text.delta":
+                            sent_text = True
+                        elif event_type == "response.completed":
+                            completed = getattr(event, "response", None)
+                            if not sent_text and is_empty_output(list(getattr(completed, "output", None) or [])):
+                                empty = True  # nothing visible was sent: switch silently
+                                break
+                            usage = getattr(completed, "usage", None)
+                        yield event
+                except (*PROVIDER_ERRORS, TimeoutError) as exc:
+                    outcome = await provider_health.record_failure(provider, exc)
+                    _record_failed_call(provider, outcome.kind.value)
+                    _after_failure(provider, outcome)
+                    logger.warning(
+                        "llm_provider_stream_failed: %s kind=%s mid_stream=%s",
+                        provider.name,
+                        outcome.kind.value,
+                        sent_text,
+                    )
+                    if sent_text:
+                        yield ProviderSwitchEvent()
+                    previous, reason = provider, outcome.kind.value
+                    break
+                finally:
+                    aclose = getattr(iterator, "aclose", None)
+                    if aclose is not None:
+                        await aclose()
+                if empty:
+                    _record_failed_call(provider, EMPTY_RESPONSE)
+                    logger.warning("llm_provider_empty_response: %s retried=%s (stream)", provider.name, retried)
+                    if not retried:
+                        retried = True
+                        continue
+                    previous, reason = provider, EMPTY_RESPONSE
+                    break
+                await provider_health.record_success(provider)
+                _record_served(provider)
+                _after_success(provider, self.providers[0], *_usage_tokens(usage))
+                logger.info("llm_response: provider=%s model=%s (stream)", provider.name, provider.model)
+                return
         logger.error("llm_all_providers_unavailable")
         raise AllProvidersUnavailable("no LLM provider could answer")

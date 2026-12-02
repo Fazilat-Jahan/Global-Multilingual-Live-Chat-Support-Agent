@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
-from agents import Agent, FunctionTool, Model, ModelResponse, ModelSettings, ModelTracing, RunConfig, Runner
+from agents import Agent, FunctionTool, Model, ModelResponse, ModelSettings, ModelTracing, RunConfig, Runner, handoff
 from agents.usage import Usage
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 
@@ -88,7 +88,7 @@ class FakeModel(Model):
         conversation_id,
         prompt,
     ) -> ModelResponse:
-        self.calls.append({"settings": model_settings, "tools": tools, "input": input})
+        self.calls.append({"settings": model_settings, "tools": tools, "input": input, "handoffs": handoffs})
         result = self.script.pop(0) if self.script else text_response("default")
         if isinstance(result, BaseException):
             raise result
@@ -255,6 +255,71 @@ async def _noop() -> str:
 
 
 @pytest.mark.asyncio
+async def test_no_strict_schema_also_relaxes_handoffs():
+    """Regression: Groq returned 400 "'required' present but 'properties' is
+    missing" for every handoff (strict: true + empty properties) even with
+    the no_strict_schema flag, so every Triage turn failed over."""
+    from backend.agents.rag import rag_agent
+
+    handoff_obj = handoff(rag_agent)
+    assert handoff_obj.strict_json_schema is True
+    providers = [provider(1, flags=frozenset({"no_strict_schema"}))]
+    model, fakes, _ = build([text_response("ok")], providers=providers)
+    await model.get_response(
+        "sys",
+        "hello",
+        ModelSettings(),
+        [],
+        None,
+        [handoff_obj],
+        ModelTracing.DISABLED,
+        previous_response_id=None,
+        conversation_id=None,
+        prompt=None,
+    )
+    assert fakes[1].calls[0]["handoffs"][0].strict_json_schema is False
+    assert handoff_obj.strict_json_schema is True  # the shared handoff is untouched
+
+
+@pytest.mark.asyncio
+async def test_earlier_reasoning_items_are_not_replayed_to_the_provider():
+    """Regression: Triage's reasoning ("no reply needed, just handoff") was
+    replayed into the RAG step; gpt-oss on Groq then never searched the KB
+    (400 tool_use_failed). Reasoning items are dropped from provider input,
+    in both get_response and stream_response."""
+    history = [
+        {"role": "user", "content": "Aapki return policy kya hai?"},
+        {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "Hindi. just handoff"}]},
+        {"type": "function_call", "call_id": "call_1", "name": "transfer_to_rag_agent", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_1", "output": "{}"},
+    ]
+    model, fakes, _ = build([text_response("ok")])
+    await model.get_response(
+        "sys",
+        list(history),
+        ModelSettings(),
+        [],
+        None,
+        [],
+        ModelTracing.DISABLED,
+        previous_response_id=None,
+        conversation_id=None,
+        prompt=None,
+    )
+    sent = fakes[1].calls[0]["input"]
+    assert [item.get("type") for item in sent] == [None, "function_call", "function_call_output"]
+    assert fm.strip_reasoning("plain text") == "plain text"
+
+
+def test_strict_providers_keep_handoffs_strict():
+    from backend.agents.rag import rag_agent
+    from backend.llm.fallback_model import shape_handoffs
+
+    handoff_obj = handoff(rag_agent)
+    assert shape_handoffs([handoff_obj], provider(1))[0] is handoff_obj
+
+
+@pytest.mark.asyncio
 async def test_tool_call_ids_are_normalized_to_provider_neutral_strings():
     model, _, _ = build([tool_call_response("search", call_id="")], [])
     response = await call(model)
@@ -303,3 +368,36 @@ def test_every_agent_uses_the_fallback_chat_model():
     assert isinstance(chat_model, FallbackChatModel)
     for agent in (triage_agent, rag_agent, escalation_agent):
         assert agent.model is chat_model
+
+
+# --- empty model output (live finding: gpt-oss returned a reply with no text) ---
+
+
+@pytest.mark.asyncio
+async def test_empty_output_is_retried_once_on_the_same_provider():
+    model, fakes, _ = build([text_response("  "), text_response("Answer")], [text_response("unused")])
+    response = await call(model)
+    assert output_text(response) == "Answer"
+    assert len(fakes[1].calls) == 2 and not fakes[2].calls
+
+
+@pytest.mark.asyncio
+async def test_empty_output_twice_fails_over_without_marking_the_provider_unhealthy():
+    model, fakes, providers = build([text_response(""), text_response("")], [text_response("From p2")])
+    response = await call(model)
+    assert output_text(response) == "From p2"
+    assert await ph.is_available(providers[0])  # flakiness, not an outage
+
+
+@pytest.mark.asyncio
+async def test_empty_output_everywhere_raises_all_providers_unavailable():
+    model, _, _ = build([text_response(""), text_response("")])
+    with pytest.raises(AllProvidersUnavailable):
+        await call(model)
+
+
+def test_tool_calls_and_text_are_not_empty():
+    assert not fm.is_empty_output(tool_call_response("search").output)
+    assert not fm.is_empty_output(text_response("hi").output)
+    assert fm.is_empty_output(text_response(" \n ").output)
+    assert fm.is_empty_output([])

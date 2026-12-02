@@ -102,12 +102,14 @@ class FakeStreamModel(Model):
     def __init__(self, script: list[Any]) -> None:
         self.script = script
         self.calls = 0
+        self.inputs: list[Any] = []
 
     async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
         raise NotImplementedError
 
     async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         self.calls += 1
+        self.inputs.append(args[1])
         for step in self.script:
             if isinstance(step, BaseException):
                 raise step
@@ -258,3 +260,68 @@ async def test_stream_turn_degraded_message_follows_customer_language():
     events = [e async for e in stream_turn(agent, message, SupportContext(session_id="s"))]
     completed_event = next(e for e in events if e.kind == "response_completed")
     assert completed_event.payload["text"] == DEGRADED_MESSAGES["es"]
+
+
+@pytest.mark.asyncio
+async def test_streamed_calls_do_not_replay_earlier_reasoning():
+    model, fakes, _ = build([])
+    history = [
+        {"role": "user", "content": "hi"},
+        {"type": "reasoning", "id": "rs_1", "summary": []},
+        {"type": "function_call", "call_id": "call_1", "name": "transfer_to_rag_agent", "arguments": "{}"},
+    ]
+    stream = model.stream_response(
+        "sys",
+        history,
+        ModelSettings(),
+        [],
+        None,
+        [],
+        ModelTracing.DISABLED,
+        previous_response_id=None,
+        conversation_id=None,
+        prompt=None,
+    )
+    async for _ in stream:
+        pass
+    assert all(item.get("type") != "reasoning" for item in fakes[1].inputs[0])
+
+
+class SequencedStreamModel(FakeStreamModel):
+    """A different scripted stream per call."""
+
+    def __init__(self, scripts: list[list[Any]]) -> None:
+        super().__init__([])
+        self.scripts = scripts
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        self.calls += 1
+        for step in self.scripts[self.calls - 1]:
+            yield step
+
+
+def _model_with(fakes: dict[int, Model]) -> FallbackChatModel:
+    providers = [provider(index) for index in fakes]
+    return FallbackChatModel(
+        chain_loader=lambda: ProviderChain(providers=tuple(providers)), model_factory=lambda p: fakes[p.index]
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_is_retried_silently_on_the_same_provider():
+    first = SequencedStreamModel([[completed("")], [delta("Hi"), completed("Hi")]])
+    events = await collect(_model_with({1: first}))
+    assert first.calls == 2
+    assert not any(isinstance(e, ProviderSwitchEvent) for e in events)
+    assert [e.delta for e in events if getattr(e, "type", "") == "response.output_text.delta"] == ["Hi"]
+    assert sum(1 for e in events if getattr(e, "type", "") == "response.completed") == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_twice_switches_provider_silently():
+    first = SequencedStreamModel([[completed("")], [completed(" ")]])
+    second = SequencedStreamModel([[delta("From p2"), completed("From p2")]])
+    events = await collect(_model_with({1: first, 2: second}))
+    assert first.calls == 2 and second.calls == 1
+    assert not any(isinstance(e, ProviderSwitchEvent) for e in events)
+    assert [e.delta for e in events if getattr(e, "type", "") == "response.output_text.delta"] == ["From p2"]

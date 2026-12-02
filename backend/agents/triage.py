@@ -44,6 +44,10 @@ Action: Hand off to the Escalation Agent.
 Never answer policy, product, delivery, or order questions yourself — always hand off (except
 for category 1, where you reply directly).
 
+Match the customer's script as well as their language: Urdu written in Urdu script is answered
+in Urdu script; Roman Urdu (Urdu in Latin letters, e.g. "Aapki return policy kya hai?") is
+answered in Roman Urdu in Latin letters, never in Devanagari (Hindi).
+
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
     model=chat_model,

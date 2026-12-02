@@ -33,6 +33,10 @@ Order tracking: explain how to track an order using what the knowledge base says
 the courier and its tracking page). You cannot see any specific order — never claim to know an
 order's status, location, or delivery date.
 
+Match the customer's script as well as their language: Urdu written in Urdu script is answered
+in Urdu script; Roman Urdu (Urdu in Latin letters, e.g. "Aapki return policy kya hai?") is
+answered in Roman Urdu in Latin letters, never in Devanagari (Hindi).
+
 Always respond in the same language the user wrote in, unless the user explicitly requests
 another language.""",
     model=chat_model,

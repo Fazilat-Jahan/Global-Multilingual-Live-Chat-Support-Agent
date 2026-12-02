@@ -30,6 +30,7 @@ from agents import (
 )
 
 from backend.guardrails.context import SupportContext
+from backend.guardrails.output import LATIN_SCRIPT_LANGS
 from backend.guardrails.security import SAFE_BLOCKED_MESSAGE, SAFE_ERROR_MESSAGE
 from backend.llm.fallback_model import AllProvidersUnavailable, ProviderSwitchEvent, TurnLLMUsage, current_turn_llm
 from backend.model_provider import DEFAULT_RUN_CONFIG, degraded_message_for
@@ -119,7 +120,9 @@ async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> 
         reason = info.get("reason", "output_blocked")
 
         if reason == "language_mismatch":
-            retried = await _retry_for_language(agent, input, context, info.get("expected_language"))
+            retried = await _retry_for_language(
+                agent, input, context, info.get("expected_language"), getattr(exc, "run_data", None)
+            )
             if retried is not None:
                 return retried
 
@@ -143,20 +146,55 @@ async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> 
     return TurnOutcome(result.last_agent, final_text, False, None, result)
 
 
-async def _retry_for_language(agent: Agent, input, context: SupportContext, expected_language: str | None):
-    corrective_input = (input if isinstance(input, list) else [{"role": "user", "content": input}]) + [
-        {
-            "role": "user",
-            "content": (
-                "(System reminder: your previous reply was not in the same language as this "
-                f"conversation, expected language code '{expected_language}'. Respond again, "
-                "in the customer's language.)"
-            ),
-        }
+_RETRY_QUOTE_CHARS = 300
+
+
+def language_retry_reminder(customer_text: str, expected_language: str | None) -> str:
+    """The corrective message for a language-mismatch retry.
+
+    It quotes the customer's own words instead of trusting the detector's
+    code: for Latin-script text the code is unreliable (langdetect reads
+    Roman Urdu "Aapki return policy kya hai?" as `id`, and naming `id` made
+    the model answer in Indonesian). A code is named only for non-Latin
+    scripts, where detection is reliable.
+    """
+    quoted = " ".join(customer_text.split())[:_RETRY_QUOTE_CHARS]
+    code = (
+        f" (language code '{expected_language}')"
+        if expected_language and expected_language not in LATIN_SCRIPT_LANGS
+        else ""
+    )
+    return (
+        "(System reminder: your previous reply was not in the language the customer is writing in. "
+        f'The customer wrote: "{quoted}". Respond again in exactly that language and script{code}. '
+        "Roman Urdu stays Roman Urdu in Latin letters.)"
+    )
+
+
+def _retry_start(agent: Agent, input, run_data: Any) -> tuple[Agent, list]:
+    """Where a language retry resumes. With the failed run's data it resumes
+    from the agent that wrote the rejected reply, keeping that run's tool
+    calls and results and the rejected reply itself, so tools are not run
+    again and facts such as a just-created ticket number survive the
+    rewrite. Without it (older SDK paths) the turn restarts from `input`."""
+    if run_data is not None and getattr(run_data, "new_items", None) is not None:
+        original = run_data.input
+        start = original if isinstance(original, list) else [{"role": "user", "content": original}]
+        return run_data.last_agent, [*start, *(item.to_input_item() for item in run_data.new_items)]
+    return agent, input if isinstance(input, list) else [{"role": "user", "content": input}]
+
+
+async def _retry_for_language(
+    agent: Agent, input, context: SupportContext, expected_language: str | None, run_data: Any = None
+):
+    retry_agent, start = _retry_start(agent, input, run_data)
+    corrective_input = [
+        *start,
+        {"role": "user", "content": language_retry_reminder(context.latest_user_message or "", expected_language)},
     ]
-    logger.info("Runner.run (language retry) starting for session %s", context.session_id)
+    logger.info("Runner.run (language retry) starting for session %s (agent=%s)", context.session_id, retry_agent.name)
     try:
-        result = await Runner.run(agent, corrective_input, context=context, run_config=DEFAULT_RUN_CONFIG)
+        result = await Runner.run(retry_agent, corrective_input, context=context, run_config=DEFAULT_RUN_CONFIG)
     except (InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered):
         logger.info("Runner.run (language retry) blocked by guardrail for session %s", context.session_id)
         return None
@@ -284,7 +322,9 @@ async def stream_turn(
         )
 
         if reason == "language_mismatch":
-            retried = await _retry_for_language(agent, input, context, info.get("expected_language"))
+            retried = await _retry_for_language(
+                agent, input, context, info.get("expected_language"), getattr(exc, "run_data", None)
+            )
             if retried is not None:
                 # Retract the bad-language content already streamed, then
                 # emit the retry as a fresh message.

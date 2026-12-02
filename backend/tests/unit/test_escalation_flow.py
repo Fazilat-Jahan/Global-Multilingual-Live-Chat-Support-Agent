@@ -115,3 +115,14 @@ async def test_escalation_event_carries_ticket_number():
 async def test_no_escalation_event_while_still_collecting_the_email():
     events = await _events(None, escalation_agent)
     assert not [e for e in events if e.kind == "escalation"]
+
+
+def test_optional_name_never_blocks_ticket_creation():
+    """Live finding (Groq gpt-oss-120b, Roman Urdu): the agent asked for the
+    optional name again after the customer said to create the ticket."""
+    raw = escalation_agent.instructions
+    assert isinstance(raw, str)
+    text = " ".join(raw.split())
+    assert "Ask for it at most once" in text
+    assert "tells you to go ahead, create the ticket without it" in text
+    assert "call create_support_ticket in that same turn; do not ask anything else first" in text
