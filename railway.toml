@@ -12,14 +12,15 @@
 # Required (deploy will crash-loop without these):
 #   GEMINI_API_KEY, DATABASE_URL, REDIS_URL, QDRANT_URL, SESSION_SECRET,
 #   ALLOWED_ORIGINS
-#   (APP_ENV=production makes backend/config.py::validate_required_secrets
+#   (ENVIRONMENT=production makes backend/config.py::validate_required_secrets
 #   refuse to start without GEMINI_API_KEY and a >=32-char SESSION_SECRET —
 #   spec 20.2. Generate SESSION_SECRET via `openssl rand -hex 32`.)
 #
 # Recommended (fixed, non-secret values — set these too):
-#   GEMINI_MODEL_NAME=gemini-flash-latest
-#   GEMINI_EMBEDDING_MODEL=gemini-embedding-001
-#   APP_ENV=production
+#   MODEL_NAME=gemini-flash-latest
+#   EMBEDDING_MODEL_NAME=gemini-embedding-001
+#   DATABASE_URL_DIRECT=<Neon direct (non-pooler) URL, used by migrations>
+#   ENVIRONMENT=production
 #   APP_HOST=0.0.0.0
 #   LOG_LEVEL=INFO
 #   RATE_LIMIT_PER_SESSION_PER_MINUTE=20
@@ -38,13 +39,12 @@ builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-# Pre-deploy hook (spec 6.2): runs once before each deploy's start command,
-# Railway's equivalent of Render/Heroku's "release phase" and this repo's
-# own Procfile `release:` line. Same migration command the Dockerfile's CMD
-# runs locally/on Render — kept as a separate release step here so it shows
-# up as its own phase in the Railway dashboard/logs rather than being
-# folded into the start command.
-releaseCommand = "cd backend && alembic upgrade head"
+# Spec 6.2: the ONE place production runs migrations — once per deploy,
+# before the new release starts. Railway's config-as-code key is
+# `preDeployCommand` (the spec's "releaseCommand" is not a Railway key and
+# was silently ignored; see docs/DECISIONS.md D-005). Alembic connects with
+# DATABASE_URL_DIRECT (Neon direct URL), falling back to DATABASE_URL.
+preDeployCommand = "cd backend && alembic upgrade head"
 startCommand = "uvicorn backend.main:app --host 0.0.0.0 --port $PORT"
 healthcheckPath = "/health"
 healthcheckTimeout = 300

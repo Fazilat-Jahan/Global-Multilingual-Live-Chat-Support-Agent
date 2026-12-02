@@ -23,6 +23,11 @@ export interface ChatMessage {
   text: string;
   streaming?: boolean;
   escalated?: boolean;
+  /** Spec 12/20.3: set from the `escalation` event (EscalationCard). */
+  ticketNumber?: string;
+  ticketEmail?: string | null;
+  /** Spec 6.1.1: AI unavailable — offer the deterministic ticket form. */
+  showFallbackForm?: boolean;
   kind?: "normal" | "error";
 }
 
@@ -48,6 +53,9 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
 
   const socketRef = useRef<ChatSocket | null>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
+  // The latest finished assistant message: `escalation` arrives after
+  // `response_completed` (the reply is persisted first, spec 12.1).
+  const lastAssistantIdRef = useRef<string | null>(null);
 
   const handleEvent = useCallback((event: ServerEvent) => {
     switch (event.type) {
@@ -91,17 +99,25 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
 
       case "response_completed": {
         const finalText = event.text as string;
+        const degraded = event.degraded === true;
         setStatusLine(null);
         setIsStreaming(false);
+        const id = streamingMessageIdRef.current ?? crypto.randomUUID();
+        const existed = streamingMessageIdRef.current !== null;
+        streamingMessageIdRef.current = null;
+        lastAssistantIdRef.current = id;
         setMessages((prev) => {
-          if (streamingMessageIdRef.current) {
-            const id = streamingMessageIdRef.current;
-            streamingMessageIdRef.current = null;
-            return prev.map((message) =>
-              message.id === id ? { ...message, text: finalText, streaming: false } : message
-            );
+          const finished: ChatMessage = {
+            id,
+            role: "assistant",
+            text: finalText,
+            streaming: false,
+            showFallbackForm: degraded,
+          };
+          if (existed) {
+            return prev.map((message) => (message.id === id ? { ...message, ...finished } : message));
           }
-          return [...prev, { id: crypto.randomUUID(), role: "assistant", text: finalText }];
+          return [...prev, finished];
         });
         break;
       }
@@ -111,6 +127,18 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
       // replacement text. streamingMessageIdRef stays set so the subsequent
       // response_completed finalises the same message.
       case "response_retracted": {
+        // Spec 6.1.1 / 20.3: the AI provider failed mid-answer and the next
+        // provider restarts it. Drop the partial text and show the typing
+        // indicator; fresh deltas follow as a new message.
+        if (event.reason === "provider_switch") {
+          const partialId = streamingMessageIdRef.current;
+          streamingMessageIdRef.current = null;
+          if (partialId) {
+            setMessages((prev) => prev.filter((message) => message.id !== partialId));
+          }
+          setStatusLine("Typing…");
+          break;
+        }
         const replacement = event.replacement as string;
         setStatusLine(null);
         setMessages((prev) => {
@@ -131,10 +159,14 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
       }
 
       case "escalation": {
-        const id = streamingMessageIdRef.current;
+        const id = lastAssistantIdRef.current ?? streamingMessageIdRef.current;
+        const ticketNumber = typeof event.ticket_number === "string" ? event.ticket_number : undefined;
+        const ticketEmail = typeof event.email === "string" ? event.email : null;
         if (id) {
           setMessages((prev) =>
-            prev.map((message) => (message.id === id ? { ...message, escalated: true } : message))
+            prev.map((message) =>
+              message.id === id ? { ...message, escalated: true, ticketNumber, ticketEmail } : message
+            )
           );
         }
         break;
@@ -245,6 +277,7 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
           isStreaming={isStreaming}
           onSend={sendMessage}
           onClose={isFramed ? () => postToHost("close") : undefined}
+          wsUrl={WS_URL}
         />
       </div>
     );
@@ -261,6 +294,7 @@ export default function ChatWidget({ variant = "launcher" }: ChatWidgetProps) {
             isStreaming={isStreaming}
             onSend={sendMessage}
             onClose={() => setIsOpen(false)}
+            wsUrl={WS_URL}
           />
         </div>
       )}

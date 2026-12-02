@@ -7,7 +7,7 @@ from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from backend.config import get_settings
 from backend.observability import metrics
-from backend.rag.embeddings import embed_query
+from backend.rag.embeddings import EmbeddingUnavailableError, embed_query
 from backend.rag.ingestion import COLLECTION_NAME
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ DEFAULT_TOP_K = 5
 # fallback.
 QDRANT_TIMEOUT_SECONDS = 5.0
 QDRANT_MAX_ATTEMPTS = 2
+# Covers the paid-key attempt and, if needed, the fallback-key attempt.
+EMBEDDING_TIMEOUT_SECONDS = 10.0
 
 
 class KnowledgeBaseUnavailableError(Exception):
@@ -68,6 +70,14 @@ async def search(
     after retrying — this is a distinct signal from "no results found" so
     the RAG agent can tell the difference between abstention and an outage.
     """
+    # Embed once (cached 24 h; paid key, then fallback key on the same
+    # model) — not once per Qdrant retry.
+    try:
+        query_vector = await asyncio.wait_for(embed_query(query), timeout=EMBEDDING_TIMEOUT_SECONDS)
+    except (EmbeddingUnavailableError, TimeoutError) as exc:
+        logger.error("Query embedding unavailable: %s", type(exc).__name__)
+        raise KnowledgeBaseUnavailableError("embeddings unavailable") from exc
+
     last_error: Exception | None = None
 
     for attempt in range(1, QDRANT_MAX_ATTEMPTS + 1):
@@ -75,7 +85,7 @@ async def search(
         client = _get_client()
         try:
             result = await asyncio.wait_for(
-                _search_once(client, query, top_k, score_threshold), timeout=QDRANT_TIMEOUT_SECONDS
+                _search_once(client, query_vector, top_k, score_threshold), timeout=QDRANT_TIMEOUT_SECONDS
             )
             logger.info("Qdrant search attempt %d/%d completed (%d results)", attempt, QDRANT_MAX_ATTEMPTS, len(result))
             return result
@@ -90,17 +100,13 @@ async def search(
 
 
 async def _search_once(
-    client: AsyncQdrantClient, query: str, top_k: int, score_threshold: float
+    client: AsyncQdrantClient, query_vector: list[float], top_k: int, score_threshold: float
 ) -> list[RetrievedChunk]:
     logger.info("Qdrant collection_exists check starting")
     exists = await client.collection_exists(COLLECTION_NAME)
     logger.info("Qdrant collection_exists check completed (exists=%s)", exists)
     if not exists:
         return []
-
-    logger.info("embed_query starting")
-    query_vector = await embed_query(query)
-    logger.info("embed_query completed")
 
     logger.info("Qdrant query_points starting")
     results = await client.query_points(

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -18,9 +18,11 @@ class SupportContext:
     # turn, so guardrails can compare the user's current-turn language
     # against the agent's response language.
     latest_user_message: str = ""
-    # Spec 4.1 mid-conversation verification: customer_ids this session has
-    # verified (order ID + email match). Loaded from Redis by
-    # conversation_service at turn start; the verify_customer tool adds to it
-    # in-run. Protected tools check this via their tool guardrail before the
-    # tool body is allowed to run.
-    verified_customer_ids: set[str] = field(default_factory=set)
+    # Client IP of the WebSocket connection (ticket abuse limits, spec 13).
+    client_ip: str | None = None
+    # Set by create_support_ticket so the WS `escalation` event can carry
+    # the ticket number (spec 12).
+    escalation_ticket_number: str | None = None
+    # The customer's validated email on that ticket (shown back to the same
+    # customer on the EscalationCard: "We'll email you at …").
+    escalation_customer_email: str | None = None

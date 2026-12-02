@@ -30,14 +30,10 @@ from agents import (
 )
 
 from backend.guardrails.context import SupportContext
+from backend.guardrails.output import LATIN_SCRIPT_LANGS
 from backend.guardrails.security import SAFE_BLOCKED_MESSAGE, SAFE_ERROR_MESSAGE
-from backend.model_provider import (
-    DEFAULT_RUN_CONFIG,
-    DEGRADED_MESSAGE,
-    is_circuit_open,
-    record_llm_failure,
-    record_llm_success,
-)
+from backend.llm.fallback_model import AllProvidersUnavailable, ProviderSwitchEvent, TurnLLMUsage, current_turn_llm
+from backend.model_provider import DEFAULT_RUN_CONFIG, degraded_message_for
 from backend.observability import metrics
 
 logger = logging.getLogger(__name__)
@@ -98,6 +94,7 @@ async def run_turn(agent: Agent, message: str, context: SupportContext, history:
     after a reconnect), the turn resumes from that prior context instead of
     starting a fresh conversation.
     """
+    current_turn_llm.set(TurnLLMUsage())
     input = [*history, {"role": "user", "content": message}] if history else message
     return await _run_turn_with_input(agent, input, context)
 
@@ -110,17 +107,10 @@ async def continue_turn(previous_result: RunResult, message: str, context: Suppo
 async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> TurnOutcome:
     context.latest_user_message = input if isinstance(input, str) else _last_user_text(input)
 
-    # Spec 6.1.1 circuit breaker — see stream_turn() for the full rationale;
-    # this is the same check for the CLI-harness path (run_turn/continue_turn).
-    if is_circuit_open():
-        logger.warning("Circuit breaker open for session %s — skipping LLM call", context.session_id)
-        return TurnOutcome(agent, DEGRADED_MESSAGE, True, "circuit_open", None)
-
     logger.info("Runner.run starting for session %s (agent=%s)", context.session_id, agent.name)
     try:
         result = await Runner.run(agent, input, context=context, run_config=DEFAULT_RUN_CONFIG)
         logger.info("Runner.run completed for session %s (agent=%s)", context.session_id, agent.name)
-        record_llm_success()
     except InputGuardrailTripwireTriggered as exc:
         info = exc.guardrail_result.output.output_info or {}
         safe_message = info.get("safe_message", SAFE_BLOCKED_MESSAGE)
@@ -130,14 +120,20 @@ async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> 
         reason = info.get("reason", "output_blocked")
 
         if reason == "language_mismatch":
-            retried = await _retry_for_language(agent, input, context, info.get("expected_language"))
+            retried = await _retry_for_language(
+                agent, input, context, info.get("expected_language"), getattr(exc, "run_data", None)
+            )
             if retried is not None:
                 return retried
 
         return TurnOutcome(agent, SAFE_ERROR_MESSAGE, True, reason, None)
+    except AllProvidersUnavailable:
+        # Spec 6.1.1: only when every provider is unavailable does the
+        # customer see the degraded message.
+        logger.error("All LLM providers unavailable for session %s", context.session_id)
+        return TurnOutcome(agent, degraded_message_for(context.latest_user_message), True, "llm_unavailable", None)
     except Exception:
         logger.exception("Unhandled error during agent turn for session %s", context.session_id)
-        record_llm_failure()
         return TurnOutcome(agent, SAFE_ERROR_MESSAGE, True, "internal_error", None)
 
     final_text = result.final_output
@@ -150,20 +146,55 @@ async def _run_turn_with_input(agent: Agent, input, context: SupportContext) -> 
     return TurnOutcome(result.last_agent, final_text, False, None, result)
 
 
-async def _retry_for_language(agent: Agent, input, context: SupportContext, expected_language: str | None):
-    corrective_input = (input if isinstance(input, list) else [{"role": "user", "content": input}]) + [
-        {
-            "role": "user",
-            "content": (
-                "(System reminder: your previous reply was not in the same language as this "
-                f"conversation, expected language code '{expected_language}'. Respond again, "
-                "in the customer's language.)"
-            ),
-        }
+_RETRY_QUOTE_CHARS = 300
+
+
+def language_retry_reminder(customer_text: str, expected_language: str | None) -> str:
+    """The corrective message for a language-mismatch retry.
+
+    It quotes the customer's own words instead of trusting the detector's
+    code: for Latin-script text the code is unreliable (langdetect reads
+    Roman Urdu "Aapki return policy kya hai?" as `id`, and naming `id` made
+    the model answer in Indonesian). A code is named only for non-Latin
+    scripts, where detection is reliable.
+    """
+    quoted = " ".join(customer_text.split())[:_RETRY_QUOTE_CHARS]
+    code = (
+        f" (language code '{expected_language}')"
+        if expected_language and expected_language not in LATIN_SCRIPT_LANGS
+        else ""
+    )
+    return (
+        "(System reminder: your previous reply was not in the language the customer is writing in. "
+        f'The customer wrote: "{quoted}". Respond again in exactly that language and script{code}. '
+        "Roman Urdu stays Roman Urdu in Latin letters.)"
+    )
+
+
+def _retry_start(agent: Agent, input, run_data: Any) -> tuple[Agent, list]:
+    """Where a language retry resumes. With the failed run's data it resumes
+    from the agent that wrote the rejected reply, keeping that run's tool
+    calls and results and the rejected reply itself, so tools are not run
+    again and facts such as a just-created ticket number survive the
+    rewrite. Without it (older SDK paths) the turn restarts from `input`."""
+    if run_data is not None and getattr(run_data, "new_items", None) is not None:
+        original = run_data.input
+        start = original if isinstance(original, list) else [{"role": "user", "content": original}]
+        return run_data.last_agent, [*start, *(item.to_input_item() for item in run_data.new_items)]
+    return agent, input if isinstance(input, list) else [{"role": "user", "content": input}]
+
+
+async def _retry_for_language(
+    agent: Agent, input, context: SupportContext, expected_language: str | None, run_data: Any = None
+):
+    retry_agent, start = _retry_start(agent, input, run_data)
+    corrective_input = [
+        *start,
+        {"role": "user", "content": language_retry_reminder(context.latest_user_message or "", expected_language)},
     ]
-    logger.info("Runner.run (language retry) starting for session %s", context.session_id)
+    logger.info("Runner.run (language retry) starting for session %s (agent=%s)", context.session_id, retry_agent.name)
     try:
-        result = await Runner.run(agent, corrective_input, context=context, run_config=DEFAULT_RUN_CONFIG)
+        result = await Runner.run(retry_agent, corrective_input, context=context, run_config=DEFAULT_RUN_CONFIG)
     except (InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered):
         logger.info("Runner.run (language retry) blocked by guardrail for session %s", context.session_id)
         return None
@@ -201,25 +232,12 @@ async def stream_turn(
     agent_handoff, tool_started, tool_completed, response_delta,
     response_completed, escalation — ending with an "outcome" sentinel.
     """
+    current_turn_llm.set(TurnLLMUsage())
     input = _build_input(message, history)
     context.latest_user_message = message
 
     current_agent_name = agent.name
     yield StreamEvent("agent_started", {"agent": current_agent_name})
-
-    # Spec 6.1.1: circuit breaker — fails fast without calling the LLM at
-    # all while open, rather than letting every turn during a sustained
-    # Gemini outage burn its own full retry sequence against a
-    # already-struggling endpoint.
-    if is_circuit_open():
-        logger.warning("Circuit breaker open for session %s — skipping LLM call", context.session_id)
-        yield StreamEvent("response_delta", {"delta": DEGRADED_MESSAGE, "agent": current_agent_name})
-        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": DEGRADED_MESSAGE})
-        yield StreamEvent(
-            "outcome",
-            {"outcome": TurnOutcome(agent, DEGRADED_MESSAGE, True, "circuit_open", None)},
-        )
-        return
 
     pending_tool_calls: dict[str, str] = {}
 
@@ -262,13 +280,17 @@ async def stream_turn(
 
             elif isinstance(event, RawResponsesStreamEvent):
                 data = event.data
-                if getattr(data, "type", None) == "response.output_text.delta":
+                if isinstance(data, ProviderSwitchEvent):
+                    # Spec 6.1.1: the provider failed mid-answer; the client
+                    # clears the partial text and the next provider streams
+                    # a fresh answer.
+                    yield StreamEvent("response_retracted", {"reason": "provider_switch", "replacement": ""})
+                elif getattr(data, "type", None) == "response.output_text.delta":
                     yield StreamEvent("response_delta", {"delta": data.delta, "agent": current_agent_name})
 
         logger.info(
             "SDK stream_events() exhausted normally for session %s (%d events)", context.session_id, sdk_event_count
         )
-        record_llm_success()
 
     except InputGuardrailTripwireTriggered as exc:
         info = exc.guardrail_result.output.output_info or {}
@@ -300,7 +322,9 @@ async def stream_turn(
         )
 
         if reason == "language_mismatch":
-            retried = await _retry_for_language(agent, input, context, info.get("expected_language"))
+            retried = await _retry_for_language(
+                agent, input, context, info.get("expected_language"), getattr(exc, "run_data", None)
+            )
             if retried is not None:
                 # Retract the bad-language content already streamed, then
                 # emit the retry as a fresh message.
@@ -320,15 +344,22 @@ async def stream_turn(
         yield StreamEvent("response_completed", {"agent": current_agent_name, "text": replacement})
         yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, replacement, True, reason, None)})
         return
+    except AllProvidersUnavailable:
+        logger.error("All LLM providers unavailable for session %s", context.session_id)
+        degraded = degraded_message_for(message)
+        yield StreamEvent("response_delta", {"delta": degraded, "agent": current_agent_name})
+        # `degraded` tells the widget to offer the deterministic ticket form.
+        yield StreamEvent("response_completed", {"agent": current_agent_name, "text": degraded, "degraded": True})
+        yield StreamEvent("outcome", {"outcome": TurnOutcome(agent, degraded, True, "llm_unavailable", None)})
+        return
     except Exception:
         # A transient provider failure (e.g. Gemini 5xx/network drop) that
         # exhausted DEFAULT_RUN_CONFIG's retries, or any other unexpected
         # error. Caught here (rather than only in the WebSocket handler) so
         # the turn still ends with a terminal event + outcome — otherwise
-        # stream_message() never reaches record_turn() and the user's
+        # stream_message() never persists the assistant reply and the user's
         # message is silently dropped from conversation history.
         logger.exception("Unhandled error during agent turn for session %s", context.session_id)
-        record_llm_failure()
         yield StreamEvent("response_delta", {"delta": SAFE_ERROR_MESSAGE, "agent": current_agent_name})
         yield StreamEvent("response_completed", {"agent": current_agent_name, "text": SAFE_ERROR_MESSAGE})
         yield StreamEvent(
@@ -349,8 +380,17 @@ async def stream_turn(
 
     yield StreamEvent("response_completed", {"agent": final_agent.name, "text": final_text})
 
-    if final_agent.name == "Escalation Agent":
-        metrics.escalations_total.labels(reason="agent_handoff").inc()
-        yield StreamEvent("escalation", {"agent": final_agent.name})
+    # Spec 12: `escalation` is sent when this turn created (or found) a
+    # ticket, carrying its number; the client shows the EscalationCard.
+    if context.escalation_ticket_number:
+        metrics.escalations_total.labels(reason="ticket").inc()
+        yield StreamEvent(
+            "escalation",
+            {
+                "agent": final_agent.name,
+                "ticket_number": context.escalation_ticket_number,
+                "email": context.escalation_customer_email,
+            },
+        )
 
     yield StreamEvent("outcome", {"outcome": TurnOutcome(final_agent, final_text, False, None, result)})

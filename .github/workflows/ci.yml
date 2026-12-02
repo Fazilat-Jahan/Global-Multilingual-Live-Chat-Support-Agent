@@ -1,8 +1,11 @@
 name: CI
 
+# PR gate. Needs NO secrets (CLAUDE.md G18): nothing here calls an LLM or the
+# embeddings API. Live checks (KB ingestion, RAG retrieval, agent tests, RAG
+# eval) live in live-llm.yml and run only when GEMINI_API_KEY is configured.
 on:
   push:
-    branches: [main]
+    branches: [main, "phase/**"]
   pull_request:
     branches: [main]
 
@@ -81,9 +84,8 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       QDRANT_URL: http://localhost:6333
       QDRANT_API_KEY: ""
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GEMINI_MODEL_NAME: gemini-flash-latest
-      GEMINI_EMBEDDING_MODEL: gemini-embedding-001
+      MODEL_NAME: gemini-flash-latest
+      EMBEDDING_MODEL_NAME: gemini-embedding-001
       TENANT_ID: default
       ADMIN_API_KEY: ci-test-key
 
@@ -112,28 +114,14 @@ jobs:
           cd backend
           alembic upgrade head
 
-      - name: Ingest knowledge base (for RAG retrieval tests)
-        run: python -m backend.rag.ingestion --mode full
-
       # Spec 22.1: unit + guardrail tests with coverage gate (80% minimum).
       # Guardrail tests exercise pure pattern-matching logic (no LLM) and
       # are measured alongside unit tests for the coverage calculation.
-      - name: Unit tests (with coverage)
-        run: pytest backend/tests/unit/ backend/tests/guardrails/ -v --cov --cov-report=term-missing --cov-fail-under=80
+      - name: Unit + guardrail tests (with coverage)
+        run: pytest backend/tests/unit/ backend/tests/guardrails/ -m "not live_llm" -v --cov --cov-report=term-missing --cov-fail-under=80
 
-      # Integration + guardrails + agents tests (no coverage gate — many
-      # require live LLM quota which is rate-limited on the free tier).
       - name: Integration tests
-        run: pytest backend/tests/integration/ -v
-
-      - name: Guardrail tests
-        run: pytest backend/tests/guardrails/ -v
-
-      - name: Agent tests
-        run: pytest backend/tests/agents/ -v
-
-      - name: RAG retrieval tests
-        run: pytest backend/tests/rag/ -v
+        run: pytest backend/tests/integration/ -m "not live_llm" -v
 
   # ── Spec 22.1 Job 4: frontend ──────────────────────────────────────────
   frontend:
@@ -156,6 +144,9 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Typecheck
+        run: npx tsc --noEmit
 
       - name: Build
         run: npm run build

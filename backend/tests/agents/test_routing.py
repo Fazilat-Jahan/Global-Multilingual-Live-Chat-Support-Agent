@@ -23,16 +23,3 @@ async def test_routes_to_expected_agent(case: dict):
             f"{case['id']!r}: expected handoff to {case['expected_agent']!r}, "
             f"got {result.last_agent.name!r}. Response: {result.final_output!r}"
         )
-
-
-def test_triage_uses_native_sdk_handoffs_not_manual_routing():
-    """Confirms routing is wired through Agent(handoffs=[...]) rather than
-    custom if/else dispatch — a static check of the agent graph itself,
-    independent of any live LLM call.
-    """
-    from backend.agents.action import action_agent
-    from backend.agents.escalation import escalation_agent
-    from backend.agents.rag import rag_agent
-
-    handoff_names = {h.name for h in triage_agent.handoffs}
-    assert handoff_names == {rag_agent.name, action_agent.name, escalation_agent.name}

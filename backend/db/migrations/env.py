@@ -4,7 +4,7 @@ Uses the application's async SQLAlchemy engine and imports `Base.metadata`
 from `backend.db.models` so that `--autogenerate` can compare the live
 database state against the current model definitions.
 
-The `DATABASE_URL` is read from the application's `Settings` (which loads
+`DATABASE_URL_DIRECT` (else `DATABASE_URL`) is read from the application's `Settings` (which loads
 from .env / environment variables) — the `sqlalchemy.url` key in
 alembic.ini is intentionally left empty and overridden here at runtime.
 """
@@ -34,7 +34,9 @@ target_metadata = Base.metadata
 
 # Override sqlalchemy.url from the application settings so that the same
 # alembic.ini works across dev, CI, and production without manual edits.
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+# Spec 6.2: migrations use the direct (non-pooler) URL, DATABASE_URL_DIRECT,
+# falling back to DATABASE_URL — never Neon's transaction pooler.
+config.set_main_option("sqlalchemy.url", get_settings().migration_database_url)
 
 
 def run_migrations_offline() -> None:

@@ -12,6 +12,7 @@ interface ChatWindowProps {
   isStreaming: boolean;
   onSend: (content: string) => void;
   onClose?: () => void;
+  wsUrl: string;
 }
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
@@ -33,6 +34,7 @@ export default function ChatWindow({
   isStreaming,
   onSend,
   onClose,
+  wsUrl,
 }: ChatWindowProps) {
   return (
     <div className="flex h-full w-full flex-col bg-white sm:rounded-2xl sm:shadow-2xl sm:border sm:border-slate-200 overflow-hidden">
@@ -58,7 +60,7 @@ export default function ChatWindow({
         )}
       </div>
 
-      <MessageList messages={messages} statusLine={statusLine} />
+      <MessageList messages={messages} statusLine={statusLine} wsUrl={wsUrl} />
       <ChatInput onSend={onSend} disabled={connectionStatus !== "open" || isStreaming} />
     </div>
   );

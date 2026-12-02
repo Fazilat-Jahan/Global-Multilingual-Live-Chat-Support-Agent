@@ -2,14 +2,14 @@
 
 Verifies that every data store in the system is scoped by tenant_id:
 - PostgreSQL: Message model has tenant_id field; repository sets it.
-- Redis: session, rate-limit, and verification keys prefixed with {tenant_id}:
+- Redis: session and rate-limit keys prefixed with {tenant_id}:
 - Qdrant: collection name is {tenant_id}_knowledge_base (not bare "knowledge_base").
 """
 
 from backend.config import get_settings
 from backend.db.models import Message
 from backend.rag.ingestion import COLLECTION_NAME
-from backend.services import rate_limit_service, session_service, verification_service
+from backend.services import rate_limit_service, session_service
 
 settings = get_settings()
 
@@ -56,18 +56,6 @@ class TestRedisTenantPrefix:
     def test_rate_limit_key_prefix(self):
         """Rate-limit counter keys must start with {tenant_id}:."""
         assert rate_limit_service._KEY_PREFIX.startswith(f"{settings.tenant_id}:")
-
-    def test_verification_verified_key_prefix(self):
-        """Verified-customer-IDs SET key must start with {tenant_id}:."""
-        assert verification_service._VERIFIED_KEY_PREFIX.startswith(f"{settings.tenant_id}:")
-
-    def test_verification_attempts_key_prefix(self):
-        """Verification attempt counter key must start with {tenant_id}:."""
-        assert verification_service._ATTEMPTS_KEY_PREFIX.startswith(f"{settings.tenant_id}:")
-
-    def test_verification_failures_key_prefix(self):
-        """Verification failure counter key must start with {tenant_id}:."""
-        assert verification_service._FAILURES_KEY_PREFIX.startswith(f"{settings.tenant_id}:")
 
     def test_session_key_format(self):
         """Full session key format: {tenant_id}:session:conversation_id:{session_id}."""

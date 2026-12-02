@@ -42,7 +42,13 @@ from backend.guardrails.security import RATE_LIMIT_MESSAGE, SAFE_ERROR_MESSAGE
 from backend.observability import metrics
 from backend.observability.logging_config import bind_trace_context, clear_trace_context
 from backend.services import rate_limit_service
-from backend.services.conversation_service import stream_message
+from backend.services.conversation_service import (
+    CONVERSATION_LIMIT_MESSAGE,
+    ConversationLimitReached,
+    persist_error_reply,
+    persist_user_message,
+    stream_message,
+)
 from backend.websocket.connection_manager import heartbeat_loop, manager
 from backend.websocket.events import (
     CANCEL_REQUEST,
@@ -62,6 +68,19 @@ settings = get_settings()
 
 router = APIRouter()
 
+# Spec 9.1 input limits, enforced here before anything is stored or any LLM
+# call is made. (Per-conversation and history limits: conversation_service.)
+MAX_MESSAGE_CHARS = 2000
+MAX_FRAME_BYTES = 8 * 1024
+_ATTACHMENT_KEYS = ("attachments", "attachment", "files", "file", "image", "images")
+MESSAGE_TOO_LONG_MESSAGE = (
+    f"Your message is too long. Please keep it under {MAX_MESSAGE_CHARS} characters, or split it into parts."
+)
+FRAME_TOO_LARGE_MESSAGE = "That message was too large to process."
+ATTACHMENTS_NOT_SUPPORTED_MESSAGE = (
+    "Attachments aren't supported in this chat. Please describe the issue in text instead."
+)
+
 # One processing task per session_id, independent of any single WebSocket
 # connection object — reused across a reconnect rather than recreated, so an
 # in-flight turn is never orphaned by the connection that started it.
@@ -73,7 +92,7 @@ async def _send_safely(session_id: str, payload: dict) -> None:
     this session_id (not necessarily the one that started the turn — a
     reconnect may have taken over delivery). If nothing is registered, or the
     send fails, the event is dropped but the turn keeps running: persistence
-    in record_turn() must not depend on live delivery succeeding.
+    in conversation_service must not depend on live delivery succeeding.
     """
     state = manager.get(session_id)
     if state is None:
@@ -91,7 +110,7 @@ async def _send_safely(session_id: str, payload: dict) -> None:
         logger.warning("Could not deliver event to session %s (connection likely closed)", session_id)
 
 
-async def _forward_turn(session_id: str, content: str, queue) -> str | None:
+async def _forward_turn(session_id: str, content: str, queue, user_message_id: str | None = None) -> str | None:
     """Stream one message turn, checking the cancel flag after every event.
     Returns the final agent's name for metrics (spec 15.1's
     message_latency_seconds `agent` label), or None if cancelled/errored
@@ -100,7 +119,9 @@ async def _forward_turn(session_id: str, content: str, queue) -> str | None:
     event_count = 0
     final_agent: str | None = None
     try:
-        async for event in stream_message(session_id, content):
+        state = manager.get(session_id)
+        client_ip = state.websocket.client.host if state and state.websocket.client else None
+        async for event in stream_message(session_id, content, user_message_id=user_message_id, client_ip=client_ip):
             event_count += 1
             if queue.cancel_requested:
                 logger.info("Turn cancelled for session %s after %d events", session_id, event_count)
@@ -116,11 +137,14 @@ async def _forward_turn(session_id: str, content: str, queue) -> str | None:
         logger.exception(
             "Unhandled error while streaming turn for session %s (after %d events)", session_id, event_count
         )
-        await _send_safely(session_id, build_event(ERROR, message=SAFE_ERROR_MESSAGE))
+        # Spec 12.1 error path: persist, then send the terminal event.
+        error_message_id = await persist_error_reply(session_id, SAFE_ERROR_MESSAGE)
+        error_fields = {"message_id": error_message_id} if error_message_id else {}
+        await _send_safely(session_id, build_event(ERROR, message=SAFE_ERROR_MESSAGE, **error_fields))
     return final_agent
 
 
-async def _process_one_message(session_id: str, queue, content: str) -> None:
+async def _process_one_message(session_id: str, queue, content: str, user_message_id: str | None = None) -> None:
     """Runs the rate-limit check and the turn for one dequeued message. Kept
     in its own try/except so a failure here (e.g. a Redis outage/timeout on
     the rate-limit check) is logged and reported to the client instead of
@@ -156,7 +180,7 @@ async def _process_one_message(session_id: str, queue, content: str) -> None:
 
         queue.start_processing()
         turn_started_at = time.monotonic()
-        final_agent = await _forward_turn(session_id, content, queue)
+        final_agent = await _forward_turn(session_id, content, queue, user_message_id)
         metrics.message_latency_seconds.labels(agent=final_agent or "unknown").observe(
             time.monotonic() - turn_started_at
         )
@@ -198,7 +222,7 @@ async def _process_queue(session_id: str, queue) -> None:
             if msg is None:
                 continue
 
-            await _process_one_message(session_id, queue, msg.content)
+            await _process_one_message(session_id, queue, msg.content, msg.persisted_id)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -226,6 +250,15 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
     if settings.session_secret and session_id and not validate_session_token(session_id, token):
         logger.warning("Rejecting WebSocket upgrade for session %s: invalid or missing token", session_id)
         await websocket.close(code=4401, reason="invalid or expired session token")
+        return
+
+    # Spec 22.1 MAX_CONCURRENT_WS: protect the process from too many open
+    # sockets. Accept-then-close so the client actually sees code 1013
+    # ("try again later") instead of a bare HTTP 403.
+    if manager.active_count >= settings.max_concurrent_ws:
+        logger.warning("Rejecting WebSocket: MAX_CONCURRENT_WS (%d) reached", settings.max_concurrent_ws)
+        await websocket.accept()
+        await websocket.close(code=1013, reason="server busy, try again later")
         return
 
     # Spec 13.1: max 5 concurrent WebSocket connections per IP. Checked
@@ -272,6 +305,11 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
             raw = await websocket.receive_text()
             state.touch()
 
+            # Spec 9.1: frames over 8 KB are rejected before parsing.
+            if len(raw.encode("utf-8")) > MAX_FRAME_BYTES:
+                await websocket.send_json(build_event(ERROR, message=FRAME_TOO_LARGE_MESSAGE, code="FRAME_TOO_LARGE"))
+                continue
+
             try:
                 data = json.loads(raw)
             except json.JSONDecodeError:
@@ -285,7 +323,15 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
 
             if message_type == USER_MESSAGE:
                 message_id = data.get("message_id") or str(uuid.uuid4())
-                content = str(data.get("content") or "").strip()
+                raw_content = data.get("content")
+                # Spec 9.1: attachments are not supported — rejected with an
+                # explanation (also any non-text content payload).
+                if any(key in data for key in _ATTACHMENT_KEYS) or not isinstance(raw_content, str | None):
+                    await websocket.send_json(
+                        build_event(ERROR, message=ATTACHMENTS_NOT_SUPPORTED_MESSAGE, code="ATTACHMENTS_NOT_SUPPORTED")
+                    )
+                    continue
+                content = (raw_content or "").strip()
                 logger.info(
                     "Received user_message for session %s (message_id=%s, length=%d)",
                     session_id,
@@ -301,17 +347,42 @@ async def chat_websocket(websocket: WebSocket, session_id: str | None = None, to
                     await websocket.send_json(build_event(ERROR, message="Empty message."))
                     continue
 
-                # Spec 12.4: enqueue; if full, send QUEUE_FULL error.
-                was_empty = queue.pending_count == 0
-                position = queue.enqueue(message_id, content)
-                if position is None:
+                # Spec 9.1: single message max 2,000 characters.
+                if len(content) > MAX_MESSAGE_CHARS:
                     await websocket.send_json(
-                        build_event(
-                            ERROR,
-                            message="Please wait for the current response to complete.",
-                            code="QUEUE_FULL",
-                        )
+                        build_event(ERROR, message=MESSAGE_TOO_LONG_MESSAGE, code="MESSAGE_TOO_LONG")
                     )
+                    continue
+
+                # Spec 12.4: if the queue is full, send QUEUE_FULL error.
+                queue_full_event = build_event(
+                    ERROR,
+                    message="Please wait for the current response to complete.",
+                    code="QUEUE_FULL",
+                )
+                if not queue.has_capacity:
+                    await websocket.send_json(queue_full_event)
+                    continue
+
+                # Spec 12.1: commit the user message BEFORE message_received.
+                try:
+                    persisted_id = await persist_user_message(session_id, content)
+                except ConversationLimitReached:
+                    # Spec 9.1: 200 messages per conversation — auto-closed;
+                    # the customer is asked to start a new conversation.
+                    await websocket.send_json(
+                        build_event(ERROR, message=CONVERSATION_LIMIT_MESSAGE, code="CONVERSATION_LIMIT_REACHED")
+                    )
+                    continue
+                except Exception:
+                    logger.exception("Could not persist user message for session %s", session_id)
+                    await websocket.send_json(build_event(ERROR, message=SAFE_ERROR_MESSAGE))
+                    continue
+
+                was_empty = queue.pending_count == 0
+                position = queue.enqueue(message_id, content, persisted_id)
+                if position is None:
+                    await websocket.send_json(queue_full_event)
                     continue
 
                 await websocket.send_json(build_event(MESSAGE_RECEIVED, message_id=message_id))

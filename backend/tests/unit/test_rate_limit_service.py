@@ -119,16 +119,3 @@ async def test_websocket_connection_limit_rejects_past_the_configured_max(monkey
 
     await rate_limit_service.release_websocket_connection(ip)
     await rate_limit_service.release_websocket_connection(ip)
-
-
-@pytest.mark.asyncio
-async def test_check_authenticated_customer_respects_its_own_limit(monkeypatch):
-    monkeypatch.setattr(rate_limit_service.settings, "rate_limit_per_authenticated_customer_per_minute", 1)
-    customer_id = f"cust-unit-{uuid.uuid4().hex[:8]}"
-
-    first_ok, _ = await rate_limit_service.check_authenticated_customer(customer_id)
-    second_ok, retry_after = await rate_limit_service.check_authenticated_customer(customer_id)
-
-    assert first_ok is True
-    assert second_ok is False
-    assert retry_after > 0

@@ -95,7 +95,9 @@ async def test_delete_conversation_data_nullifies_messages_and_ticket_pii():
             reason="deletion test",
             summary="summary",
             priority="low",
-            customer_reference="user@example.com",
+            customer_email="user@example.com",
+            customer_name="Ada",
+            issue_description="my order arrived broken",
         )
 
     result = await delete_conversation_data(conversation_id)
@@ -108,4 +110,6 @@ async def test_delete_conversation_data_nullifies_messages_and_ticket_pii():
     assert result["tickets_updated"] >= 1
     assert message.is_deleted is True
     assert message.content is None
-    assert ticket.customer_reference is None
+    assert ticket.customer_email is None
+    assert ticket.customer_name is None
+    assert ticket.issue_description is None

@@ -1,0 +1,5 @@
+{
+  "subject": "[{business_name}] We received your request ({ticket_number})",
+  "body_text": "Hello,\n\nThank you for contacting {business_name}. Your request has been forwarded to our support team.\n\nTicket number: {ticket_number}\n\nYour message:\n{issue}\n\nOur team will reply to this email.\n\nIf you did not request this, you can ignore this email.\n\n— {business_name}\n",
+  "body_html": "<!doctype html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\"></head><body dir=\"{dir}\" style=\"font-family: Arial, sans-serif; line-height: 1.5;\"><p>Hello,</p><p>Thank you for contacting {business_name}. Your request has been forwarded to our support team.</p><p><strong>Ticket number:</strong> {ticket_number}</p><p><strong>Your message:</strong><br>{issue}</p><p>Our team will reply to this email.</p><p style=\"color: #666666; font-size: 12px;\">If you did not request this, you can ignore this email.</p><p>— {business_name}</p></body></html>"
+}

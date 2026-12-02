@@ -37,9 +37,7 @@ def configure_logging() -> None:
     logging.basicConfig() call it used to make, at the same point in
     import order (before any other module's logging.getLogger(__name__)
     calls run) so every subsequent logger picks this up."""
-    renderer = (
-        structlog.processors.JSONRenderer() if settings.app_env == "production" else structlog.dev.ConsoleRenderer()
-    )
+    renderer = structlog.processors.JSONRenderer() if settings.is_production else structlog.dev.ConsoleRenderer()
 
     structlog.configure(
         processors=[*_SHARED_PROCESSORS, structlog.stdlib.ProcessorFormatter.wrap_for_formatter],

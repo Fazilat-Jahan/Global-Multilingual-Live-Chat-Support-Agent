@@ -13,7 +13,7 @@ from backend.guardrails.security import (
 # statistical detector when the customer's own message is very short — used
 # to avoid false positives (e.g. Roman Urdu / English / other Latin-script
 # languages getting misclassified against each other).
-_LATIN_SCRIPT_LANGS = {
+LATIN_SCRIPT_LANGS = {
     "en",
     "es",
     "fr",
@@ -52,7 +52,7 @@ def _is_language_mismatch(user_text: str, agent_text: str) -> bool:
     # mismatch here when at least one side is unambiguously non-Latin-script
     # (Urdu/Arabic script, CJK, Devanagari, etc.), since that's the failure
     # mode this check exists to catch.
-    if user_lang in _LATIN_SCRIPT_LANGS and agent_lang in _LATIN_SCRIPT_LANGS:
+    if user_lang in LATIN_SCRIPT_LANGS and agent_lang in LATIN_SCRIPT_LANGS:
         return False
 
     return True
