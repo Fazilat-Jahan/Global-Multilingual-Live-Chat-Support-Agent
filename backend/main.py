@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+# No loggers in this module, so it is safe above configure_logging().
+from backend.api.errors import register_error_handlers
 from backend.config import get_settings, validate_required_secrets
 from backend.observability.logging_config import configure_logging
 
@@ -67,6 +69,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Global Multilingual Live Chat Support Agent", lifespan=_lifespan)
+register_error_handlers(app)
 
 # Origin policy (spec 12.3). The embedded widget runs in its own iframe on
 # the widget host and talks to this backend from that origin; any other

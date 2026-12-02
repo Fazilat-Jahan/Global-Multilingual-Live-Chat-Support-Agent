@@ -6,8 +6,8 @@
 
 ## Current
 - **Phase:** 21 (Phase 19 PR #1 and Phase 20 PR #2 open, not merged)
-- **Next chunk:** 21.1 (branch `phase/21-staff-api` from `phase/20-escalation-email`)
-- **Branch:** phase/20-escalation-email
+- **Next chunk:** 21.2
+- **Branch:** phase/21-staff-api
 
 ## Needs from user (external blockers)
 - **Inbox check (20.8)** — two real Brevo sends were accepted on 2026-12-01 (attempt 1 each) to your `ESCALATION_EMAIL_TO`: `[TEST] [Support] We received your request (T-999998)` and `[TEST] [Support] New ticket T-999998 (normal)`. Please confirm inbox vs spam. `EMAIL_FROM_ADDRESS` is a @gmail.com address, which Brevo cannot DKIM-sign for that domain, so spam placement is likely until a client domain is used.
@@ -80,7 +80,7 @@
 | 20.7 EscalationCard + fallback ticket form/endpoint | done | (this commit) | `test_fallback_ticket_endpoint.py` (17: token required / wrong-session token 401, created 201 + notifications scheduled, already_exists 200, rate-limited 429 + Retry-After, 422 invalid email / missing issue, safe 500, body bounds, dev-without-secret vs production, degraded reply flagged); `integration/test_fallback_ticket_db.py` (ticket on the session's conversation, fixed staff summary, ESCALATED); widget EscalationCard + FallbackTicketForm: `npm run lint`, `npx tsc --noEmit`, `npm run build` clean; CI-equivalent unit+guardrails 466 passed 93.4%, integration 48 passed | D-022 (route recorded) |
 | 20.8 Phase 20 gate | done (⚠ external live items) | (this commit) | see "Phase 20 acceptance" below | reconciliation now also retries FAILED customer confirmations (one retry count per pass) |
 | 20.9 Live gate on Groq + fixes found by it | done (⚠ external re-checks) | (this commit) | see the Phase 19/20 acceptance rows; unit: `test_fallback_model.py` (handoff shaping, reasoning stripped, empty output retry/failover), `test_streaming_failover.py` (no reasoning replay, empty stream retry/switch), `test_language_retry_reminder.py` (quote not code; resume from `run_data`), `test_escalation_flow.py` (optional name); CI-equivalent unit+guardrails 533+ passed 91.4%, integration 67 passed (2 alembic head checks belong to 21.1); ruff/format/pyright clean | D-023. Groq model `llama-3.3-70b-versatile` retired → `openai/gpt-oss-120b` (tool calls verified for gpt-oss-120b/20b and qwen3.8-27b). Gemini `tool_choice=required` check: 503; moot, the setting was removed |
-| 21.1 Staff tables, staff_auth, create_admin | todo | | | |
+| 21.1 Staff tables, staff_auth, create_admin | done | (this commit) | local Postgres `alembic upgrade head` → `downgrade -1` (→ `c4d8e1f7a2b6`) → `upgrade head` (→ `d5e9f2a3b8c1`), `alembic check` → no drift; `test_staff_auth.py` (31: argon2id hash/verify/rehash, 10-char min / 256 max, JWT round trip + TTL, expired / other secret / tampered / other tenant / wrong type / bad subject / alg none / no exp rejected, dev random secret, prod refuses unsigned, cookie HttpOnly+SameSite=Lax+Secure in prod, 401 no/invalid cookie, unknown/deactivated user 401, agent 403 on admin route, role from DB, CSRF header 403/ok, password change ends sessions); `test_create_admin.py` (7: argon2id, no `--password` arg, mismatch, short, invalid email, existing, DB down exit 2 without details); `integration/test_staff_users_db.py` (4: CLI creates active admin, case-insensitive duplicate refused, unique per tenant, `assigned_to` FK refuses non-staff and nulls on delete, notes/events SET NULL); tenant-filter test covers `staff_repository`; `test_secrets_validation.py` (STAFF_JWT_SECRET missing/short/equal to SESSION_SECRET refused in prod, value never in error); ruff/format/pyright clean | D-024; deps argon2-cffi, PyJWT |
 | 21.2 Auth endpoints, lockout, reset, invite | todo | | | |
 | 21.3 Ticket staff endpoints + audit + sync | todo | | | |
 | 21.4 Conversation endpoints | todo | | | |

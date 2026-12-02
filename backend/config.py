@@ -109,6 +109,14 @@ class Settings(BaseSettings):
     # -hex 32`, per spec 20.2 — startup validation of that is Phase 8 scope).
     session_secret: str = ""
 
+    # Staff dashboard auth (spec 4, 4.2, 22.1). STAFF_JWT_SECRET signs the
+    # staff session JWT (httpOnly cookie); it must be separate from
+    # SESSION_SECRET and is required (>= 32 chars) in production. Empty in
+    # development: backend.auth.staff_auth then uses a random per-process
+    # secret, so dev sessions end on restart and nothing is forgeable.
+    staff_jwt_secret: str = ""
+    staff_session_ttl_hours: int = 12
+
     # CORS / origin allowlist (spec 12.3) — comma-separated origins (scheme +
     # host + port, no trailing slash) allowed to call the API directly and to
     # open WebSocket upgrades. The embedded widget talks to this backend from
@@ -218,6 +226,13 @@ def validate_required_secrets(settings: Settings) -> None:
         errors.append("SESSION_SECRET is required in production")
     elif len(settings.session_secret) < 32:
         errors.append("SESSION_SECRET must be at least 32 characters in production (openssl rand -hex 32)")
+
+    if not settings.staff_jwt_secret:
+        errors.append("STAFF_JWT_SECRET is required in production")
+    elif len(settings.staff_jwt_secret) < 32:
+        errors.append("STAFF_JWT_SECRET must be at least 32 characters in production (openssl rand -hex 32)")
+    elif settings.staff_jwt_secret == settings.session_secret:
+        errors.append("STAFF_JWT_SECRET must be different from SESSION_SECRET")
 
     if errors:
         raise SecretsValidationError("Refusing to start: " + "; ".join(errors))

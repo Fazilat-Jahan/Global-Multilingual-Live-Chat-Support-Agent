@@ -16,7 +16,8 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql.dml import Insert
 
 from backend.config import get_settings
-from backend.db import repository
+from backend.db import repository, staff_repository
+from backend.db.models import StaffRole
 
 settings = get_settings()
 
@@ -95,14 +96,26 @@ _ARGUMENTS: dict[str, Any] = {
     "slack_status": None,
     "overall": "SENT",
     "increment_retry": True,
+    "staff_user_id": uuid.uuid4(),
+    "email": "Agent@Example.com",
+    "name": "Agent",
+    "password_hash": "$argon2id$placeholder",
+    "when": datetime(2026, 1, 1, tzinfo=UTC),
+    "now": datetime(2026, 1, 1, tzinfo=UTC),
+    "expires_at": datetime(2026, 1, 1, tzinfo=UTC),
+    "token_hash": "0" * 64,
 }
+# Parameters whose test value depends on the function (messages vs staff "role").
+_PER_FUNCTION: dict[str, dict[str, Any]] = {"create_staff_user": {"role": StaffRole.AGENT}}
+_MODULES = (repository, staff_repository)
 
 
 def _repository_functions() -> list[tuple[str, Any]]:
     return [
-        (name, fn)
-        for name, fn in inspect.getmembers(repository, inspect.iscoroutinefunction)
-        if not name.startswith("_") and fn.__module__ == repository.__name__
+        (f"{module.__name__.rsplit('.', 1)[-1]}.{name}", fn)
+        for module in _MODULES
+        for name, fn in inspect.getmembers(module, inspect.iscoroutinefunction)
+        if not name.startswith("_") and fn.__module__ == module.__name__
     ]
 
 
@@ -113,8 +126,9 @@ def _call_kwargs(fn: Any) -> dict[str, Any]:
             continue
         if param.default is not inspect.Parameter.empty:
             continue
-        assert name in _ARGUMENTS, f"add a test value for parameter {name!r} of {fn.__name__}"
-        kwargs[name] = _ARGUMENTS[name]
+        overrides = _PER_FUNCTION.get(fn.__name__, {})
+        assert name in overrides or name in _ARGUMENTS, f"add a test value for parameter {name!r} of {fn.__name__}"
+        kwargs[name] = overrides.get(name, _ARGUMENTS.get(name))
     return kwargs
 
 
@@ -131,7 +145,14 @@ def _where_sql(statement: Any) -> str:
 
 def test_every_repository_function_is_covered() -> None:
     names = {name for name, _ in _repository_functions()}
-    assert {"get_conversation_by_id", "get_messages", "list_tickets", "create_ticket"} <= names
+    assert {
+        "repository.get_conversation_by_id",
+        "repository.get_messages",
+        "repository.list_tickets",
+        "repository.create_ticket",
+        "staff_repository.get_staff_user_by_id",
+        "staff_repository.create_staff_user",
+    } <= names
 
 
 @pytest.mark.asyncio

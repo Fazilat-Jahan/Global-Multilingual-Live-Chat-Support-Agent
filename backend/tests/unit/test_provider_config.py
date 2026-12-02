@@ -27,7 +27,13 @@ GROQ = {
 
 
 def _settings(environment: str, gemini_api_key: str = "") -> Settings:
-    return Settings(_env_file=None, environment=environment, session_secret="s" * 32, gemini_api_key=gemini_api_key)
+    return Settings(
+        _env_file=None,
+        environment=environment,
+        session_secret="s" * 32,
+        staff_jwt_secret="t" * 32,
+        gemini_api_key=gemini_api_key,
+    )
 
 
 # --- parsing -----------------------------------------------------------------
