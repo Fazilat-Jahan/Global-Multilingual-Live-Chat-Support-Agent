@@ -66,6 +66,12 @@ select = ["E", "F", "I", "UP"]
 # for direct JSON/DB serialization compatibility — not a stylistic accident.
 ignore = ["UP042"]
 
+[tool.ruff.lint.per-file-ignores]
+# main.py configures logging and validates secrets before importing the rest
+# of backend/ (every module-level getLogger must see the config), so its
+# late imports are deliberate. One file-level rule instead of inline noqa.
+"backend/main.py" = ["E402"]
+
 # Phase 18 (spec 22.1): coverage configuration.
 # - Guardrail tests are included alongside unit tests because they exercise
 #   the same guardrail modules with pure pattern-matching logic (no LLM).

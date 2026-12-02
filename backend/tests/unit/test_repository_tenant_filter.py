@@ -16,8 +16,10 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql.dml import Insert
 
 from backend.config import get_settings
-from backend.db import repository, staff_repository
+from backend.db import repository, staff_conversation_repository, staff_repository, staff_ticket_repository
 from backend.db.models import StaffRole
+from backend.db.staff_conversation_repository import ConversationFilters
+from backend.db.staff_ticket_repository import TicketFilters
 
 settings = get_settings()
 
@@ -104,10 +106,41 @@ _ARGUMENTS: dict[str, Any] = {
     "now": datetime(2026, 1, 1, tzinfo=UTC),
     "expires_at": datetime(2026, 1, 1, tzinfo=UTC),
     "token_hash": "0" * 64,
+    # Every filter set, so each optional WHERE branch is compiled and checked.
+    "filters": TicketFilters(
+        status=None,
+        priority=None,
+        language="ur",
+        assignee=uuid.uuid4(),
+        q="T-000142",
+        created_from=datetime(2026, 1, 1, tzinfo=UTC),
+        created_to=datetime(2026, 2, 1, tzinfo=UTC),
+    ),
+    "sort": "-created_at",
+    "offset": 0,
+    "limit": 25,
+    "staff_ids": {uuid.uuid4()},
+    "event_type": "note_added",
+    "actor_id": None,
+    "author_id": uuid.uuid4(),
+    "body": "note",
+    "conversation_ids": [uuid.uuid4()],
 }
 # Parameters whose test value depends on the function (messages vs staff "role").
-_PER_FUNCTION: dict[str, dict[str, Any]] = {"create_staff_user": {"role": StaffRole.AGENT}}
-_MODULES = (repository, staff_repository)
+_PER_FUNCTION: dict[str, dict[str, Any]] = {
+    "create_staff_user": {"role": StaffRole.AGENT},
+    "list_conversations_page": {
+        "filters": ConversationFilters(
+            status=None,
+            language="ar",
+            escalated=True,
+            created_from=datetime(2026, 1, 1, tzinfo=UTC),
+            created_to=datetime(2026, 2, 1, tzinfo=UTC),
+        )
+    },
+    "set_conversation_status": {"status": "RESOLVED"},
+}
+_MODULES = (repository, staff_repository, staff_ticket_repository, staff_conversation_repository)
 
 
 def _repository_functions() -> list[tuple[str, Any]]:
