@@ -4,7 +4,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
@@ -112,3 +112,21 @@ async def consume_reset_token(db: AsyncSession, token_hash: str, now: datetime) 
     staff_user_id = result.scalar_one_or_none()
     await db.commit()
     return staff_user_id
+
+
+async def list_staff_users(db: AsyncSession) -> list[StaffUser]:
+    result = await db.execute(
+        select(StaffUser).where(StaffUser.tenant_id == _settings.tenant_id).order_by(StaffUser.created_at)
+    )
+    return list(result.scalars().all())
+
+
+async def count_active_admins(db: AsyncSession) -> int:
+    result = await db.execute(
+        select(func.count(StaffUser.id)).where(
+            StaffUser.tenant_id == _settings.tenant_id,
+            StaffUser.role == StaffRole.ADMIN,
+            StaffUser.is_active.is_(True),
+        )
+    )
+    return int(result.scalar_one() or 0)
