@@ -6,7 +6,7 @@
 
 ## Current
 - **Phase:** 22 (PRs #1 Phase 19, #2 Phase 20, Phase 21 open; none merged)
-- **Next chunk:** 22.2
+- **Next chunk:** 22.3
 - **Branch:** phase/22-dashboard-ui (from phase/21-staff-api)
 
 ## Needs from user (external blockers)
@@ -96,8 +96,8 @@
 | 21.4 Conversation endpoints | done | 509b3fb | `integration/test_staff_conversations_api.py` (4: 401 without staff; list with message counts, escalated flag + status, language, `thumbs_down` null, newest first, filters escalated true/false, from/to dates, pagination, sort whitelist 422; detail with transcript + linked ticket number; 404 code); ticket API tests still green after helper move (19 together); tenant-filter test covers `staff_conversation_repository` incl. every filter; pyright 0 | D-027 |
 | 21.5 Users CRUD, llm/status, route stubs | done | 1c74ec7 | `integration/test_staff_users_api.py` (15: agent 403 on list/invite/patch; invite 201 without secrets, 72 h link sets the password and login works; duplicate email 409; promote + rename, deactivate ends access for a still-valid token; last admin can't be demoted/deactivated (409) but can be renamed; unknown user 404, unknown field 422; llm status lists chain position/name/model/tier/state/requests with no key or URL in the body; 401 anonymous; 7 placeholders: 401 anonymous, 403 agent on admin routes, 501 `NOT_IMPLEMENTED`); tenant-filter test covers the new staff queries; pyright 0 | D-028 |
 | 21.6 Phase 21 gate (role matrix, cookies, CSRF) | done | 7dee11a (PR #4) | `test_staff_role_matrix.py` (98, generated from the live route table incl. FastAPI 0.141's wrapped routers: 401 anonymous on every staff route except the 4 auth entry points, 403 agent on every `require_admin` route, 403 `CSRF_HEADER_MISSING` on every POST/PUT/PATCH/DELETE, no body contains `password_hash`/`$argon2`/the token); unit+guardrails 654 passed 88.4%; integration 103 passed; ruff/format/pyright clean | see Phase 21 acceptance |
-| 22.1 Rewrites, api client, auth pages, layout | done | (this commit) | `npm run lint` clean, `npx tsc --noEmit` clean, `npm run build` OK (4 dashboard routes); manual run against the local backend (`uvicorn` :8001 + `BACKEND_URL=http://localhost:8001 next dev -p 3100`): `/dashboard/login` sends `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`; login through `/api/backend` → 200 + HttpOnly `staff_session`; me / tickets / llm status through the proxy 200; logout 204 then me 401; POST with a non-allowed `Origin` → 403 (documented) | D-029 |
-| 22.2 Tickets list page | todo | | | |
+| 22.1 Rewrites, api client, auth pages, layout | done | b41e782 | `npm run lint` clean, `npx tsc --noEmit` clean, `npm run build` OK (4 dashboard routes); manual run against the local backend (`uvicorn` :8001 + `BACKEND_URL=http://localhost:8001 next dev -p 3100`): `/dashboard/login` sends `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`; login through `/api/backend` → 200 + HttpOnly `staff_session`; me / tickets / llm status through the proxy 200; logout 204 then me 401; POST with a non-allowed `Origin` → 403 (documented) | D-029 |
+| 22.2 Tickets list page | done | (this commit) | `npm run lint` clean, `npx tsc --noEmit` clean (TSC_OK), `npm run build` OK; filters/search/sort/page in the URL, 20 s polling paused while hidden, loading/empty/error states, table ≥ md and cards below; UI behaviour covered by the 22.6 Playwright run (CI) | shared `format.tsx` badges, `usePolling` |
 | 22.3 Ticket detail page | todo | | | |
 | 22.4 Conversations + Overview | todo | | | |
 | 22.5 Team + Account | todo | | | |
